@@ -1,6 +1,6 @@
 # UI-039: Reach Review's "Practise in Rook endgames" link with the keyboard
-Stage: to-implement
-Status: needs-triage
+Stage: done
+Status: wontfix
 Blocked by: none
 Review: agent
 Difficulty: normal
@@ -31,3 +31,4 @@ REV-011's marker row in Review's move list is unselectable in every column (`ui/
 ## Comments
 
 - 2026-11-08 Opened by the PR #44 review loop (foreman) as the refutation of review finding 4: REV-011's criteria name no keyboard access; the gap is real and is new work.
+- 2026-12-30 Closed as wontfix by Bruno: the coach replaces the course on screen (COACH-025), so this screen or link will be hidden.
