@@ -1,6 +1,7 @@
 # Spec: the coach, first version
 
 Status: ready-for-agent (Bruno approved the tickets on 2026-12-30; his answers are in `open-questions.md`)
+Start: `START.md` says where to work and in what order
 Branch: `coach`, a separate worktree cut from `origin/main` at `4006a3a`
 Tickets: `issues/` (they replace the "Suggested tickets" table below; `open-questions.md` maps the old numbers to the new ids)
 
