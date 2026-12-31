@@ -168,6 +168,8 @@ func _ready() -> void:
 		_layout_review())
 	# An error can appear after layout settles: place it when it shows.
 	$Margin/Content/AnalysisError.visibility_changed.connect(_layout_review)
+	# Its wrapped height settles only after the layout gives it a width.
+	$Margin/Content/AnalysisError.minimum_size_changed.connect(_layout_review)
 	_graph.ply_selected.connect(_show_ply.bind(true))
 	_board_view.move_played.connect(_on_board_move)
 	_board_view.resized.connect(_update_player_labels)

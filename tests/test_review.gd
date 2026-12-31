@@ -1097,6 +1097,8 @@ func test_side_line_navigation_keeps_current_and_exit_rows_visible():
 		root.size = window_size
 		var main = await _session(FakeTime.new())
 		var review = main.review
+		# The missing-engine error takes the most room above the list, on every machine.
+		review.analysis_bridge_factory = func(): return load("res://engine/uci.gd").new("engine/missing-for-test.exe", "Stockfish")
 		var game = Game.new()
 		game.play("e2e4")
 		var rng := RandomNumberGenerator.new()
@@ -1116,6 +1118,7 @@ func test_side_line_navigation_keeps_current_and_exit_rows_visible():
 		for move in ["d2d4", "d7d5", "c2c4", "e7e6", "b1c3", "g8f6", "c1g5", "f8e7", "e2e3", "e8g8", "g1f3", "h7h6", "g5h4", "b7b6", "c4d5", "e6d5", "f1d3", "c8b7", "e1g1", "b8d7"]:
 			assert_true(board.play(move), "legal line move %s" % move)
 			await root.get_tree().process_frame
+		assert_true(review.get_node("Margin/Content/AnalysisError").visible, "missing engine is reported at %s" % window_size)
 		await root.get_tree().process_frame
 		for row in [list.get_selected(), review._line_rows[-1]]:
 			var rect := list.get_item_area_rect(row, 1)
