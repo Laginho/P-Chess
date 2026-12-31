@@ -18,6 +18,10 @@ func present(settings: Dictionary) -> void:
 	$Center/Content/Match.text = "%s  ·  Maia %s" % [settings.control, settings.level.trim_prefix("maia-")]
 	$Center/Content/ControlChip.text = settings.control + (" Bullet" if settings.control == "1+0" else " Blitz")
 	$Center/Content/LevelChip.text = "Maia " + settings.level.trim_prefix("maia-")
+	if settings.has("opponent"):
+		$Center/Content/Match.text = settings.opponent
+		$Center/Content/ControlChip.text = "No clock"
+		$Center/Content/LevelChip.text = settings.opponent
 	var preferences = get_parent().get("preferences")
 	if preferences:
 		for key in ["board_theme", "piece_theme"]:

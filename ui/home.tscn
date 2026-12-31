@@ -12,6 +12,7 @@
 [ext_resource type="Script" path="res://ui/icon_button.gd" id="10"]
 [ext_resource type="Texture2D" path="res://ui/icons/home-course.svg" id="11"]
 [ext_resource type="Texture2D" path="res://ui/icons/home-chevron.svg" id="12"]
+[ext_resource type="Texture2D" path="res://ui/icons/trophy.svg" id="13"]
 
 [node name="Home" type="Control"]
 layout_mode = 3
@@ -167,6 +168,17 @@ theme_override_constants/h_separation = 6
 theme_override_constants/icon_max_width = 24
 text = "Custom"
 icon = ExtResource("5")
+expand_icon = true
+
+[node name="SideGames" type="Button" parent="Center/Form"]
+theme_type_variation = &"RaisedButton"
+theme_override_font_sizes/font_size = 15
+theme_override_constants/h_separation = 10
+theme_override_constants/icon_max_width = 18
+script = ExtResource("10")
+font_type = &"SemiboldText"
+text = "Side games"
+icon = ExtResource("13")
 expand_icon = true
 
 [node name="History" type="Button" parent="Center/Form"]

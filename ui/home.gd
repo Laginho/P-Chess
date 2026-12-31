@@ -5,6 +5,7 @@ signal custom_requested
 signal course_requested
 signal continue_requested(target: Dictionary)
 signal history_requested
+signal side_games_requested
 signal settings_requested
 
 const Setup = preload("res://ui/setup.gd")
@@ -92,7 +93,7 @@ func _layout_home() -> void:
 	var quick: Control = form.get_node("Quick")
 	var tile_width := (width - 24) / 4
 	var tile_y := play_y + 44
-	var tile_height := minf(92, maxf(32, form.size.y - 114 - tile_y - (130 if missing.visible else 8)))
+	var tile_height := minf(92, maxf(32, form.size.y - 114 - tile_y - (130 if missing.visible else 60)))
 	quick.position = Vector2(0, tile_y)
 	quick.size = Vector2(width, tile_height)
 	for i in 3:
@@ -122,6 +123,11 @@ func _layout_home() -> void:
 		caption.position = Vector2(0, top + icon_size + spacing)
 		caption.size = Vector2(tile_width, caption_height)
 		caption.modulate.a = 0.4 if missing.visible and button != custom else 1.0
+	# Side games needs the engine too, so the warning takes its place.
+	var side_games: Button = form.get_node("SideGames")
+	side_games.visible = not missing.visible
+	side_games.position = Vector2(0, tile_y + tile_height + 8)
+	side_games.size = Vector2(width, 44)
 	for i in 4:
 		var button: Button = form.get_node(["History", "Profile", "Settings", "Quit"][i])
 		button.position = Vector2((i % 2) * (row + 12), form.size.y - 106 + (i / 2) * 58)
@@ -161,6 +167,7 @@ func configure(preferences, course_store = null) -> void:
 	$Center/Form/Continue.pressed.connect(func(): continue_requested.emit(target))
 	$Center/Form/Custom.pressed.connect(func(): custom_requested.emit())
 	$Center/Form/History.pressed.connect(func(): history_requested.emit())
+	$Center/Form/SideGames.pressed.connect(func(): side_games_requested.emit())
 	$Center/Form/Profile.pressed.connect(_show_profile)
 	$Center/Form/Settings.pressed.connect(func(): settings_requested.emit())
 	$Center/Form/Quit.pressed.connect(func(): get_tree().quit())
