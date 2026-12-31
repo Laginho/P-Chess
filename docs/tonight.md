@@ -3,7 +3,7 @@
 The rules are in `AGENTS.md`, "A night". Bruno marks an item `[approved]`; agents tick it off
 with its PR link, or write why it stopped.
 
-## 1. [waiting for approval] Are `ui/review.gd` and `ui/main.gd` worth splitting?
+## 1. [approved] Are `ui/review.gd` and `ui/main.gd` worth splitting?
 
 They hold about 23% of the game's code and have each been changed more than 90 times. That is a
 reason to look, not proof of a problem. "Leave them alone" is a valid answer.
