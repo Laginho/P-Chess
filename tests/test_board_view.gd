@@ -570,7 +570,7 @@ func test_free_entry_mid_line_promotion_and_moving_promoted_piece():
 		var follow := "a8c7" if auto == "off" else "a8d8"
 		_entry_click(board, follow)
 		var promo := "a7a8n" if auto == "off" else "a7a8q"
-		var expected_san := PackedStringArray(["a8=N", "Kg7", "Nc7"] if auto == "off" else ["a8=Q", "Kg7", "Qd8"])
+		var expected_san := PackedStringArray(["a8=N", "Kg7", "Nc7"] if auto == "off" else ["a8=Q+", "Kg7", "Qd8"])
 		assert_eq(board.entry_moves, PackedStringArray([promo, "h8g7", follow]))
 		assert_eq(board.entry_san, expected_san)
 		assert_eq(board.entry_mark_count("a8"), 2, "promoted square marked on promotion and departure")

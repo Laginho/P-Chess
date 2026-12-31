@@ -20,6 +20,7 @@ const TARGET := Color(0.08, 0.33, 0.12, 0.5)
 const DRAWING := Color(0.12, 0.65, 0.22, 0.75)
 const BEST_MOVE_COLOR := Color(0.247, 0.580, 0.878, 0.65)
 const ENTRY_MARK := Color("#c93230")
+const FREE_ENTRY_LIMIT := 12
 
 # How long a move that was not dragged (the bot's, a premove) slides; 0 is instant.
 @export var slide_seconds := 0.12
@@ -180,8 +181,16 @@ func premove_highlighted_squares() -> PackedStringArray:
 
 
 func start_entry(own_moves: int) -> void:
+	_begin_entry(maxi(0, 2 * own_moves - 1))
+
+
+func start_free_entry(max_plies := FREE_ENTRY_LIMIT) -> void:
+	_begin_entry(maxi(0, max_plies))
+
+
+func _begin_entry(limit: int) -> void:
 	entry_mode = true
-	entry_limit = maxi(0, 2 * own_moves - 1)
+	entry_limit = limit
 	entry_moves.clear()
 	entry_san.clear()
 	_entry_position = preload("res://core/board.gd").from_fen(game.board.to_fen())
@@ -418,7 +427,7 @@ func _gui_input(event: InputEvent) -> void:
 
 # During Maia's turn only human pieces can be held, on the queued position.
 func _pick_up(point: Vector2) -> void:
-	if _drag_from or game == null or (not entry_mode and game.is_over()) or (entry_mode and entry_moves.size() >= entry_limit):
+	if _drag_from or game == null or (not entry_mode and game.is_over()) or (entry_mode and (entry_moves.size() >= entry_limit or _entry_position == null or _entry_position.legal_moves().is_empty())):
 		return
 	var square := square_at(point - _corner(), _side(), flipped)
 	var position = _input_position()
@@ -491,12 +500,15 @@ func request_move_sounds(san: String, premove := false) -> void:
 # shortcut: only the moving piece slides, a castling rook jumps; slide it too if it looks wrong.
 func _commit(move: String, slide: bool, premove := false) -> void:
 	if entry_mode:
-		if entry_moves.size() < entry_limit and move in _entry_position.legal_moves():
+		var added := false
+		if entry_moves.size() < entry_limit and _entry_position != null and move in _entry_position.legal_moves():
 			entry_san.append(_entry_position.san(move))
 			_entry_position.make_move(move)
 			entry_moves.append(move)
+			added = true
 		_end_snap_back()
-		entry_changed.emit()
+		if added:
+			entry_changed.emit()
 		return
 	var san: String = game.board.san(move)
 	# The game ended (a flag) while the piece was held or the promotion picker was open.
