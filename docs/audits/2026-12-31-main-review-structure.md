@@ -1,19 +1,43 @@
 # Structure study: `ui/main.gd` and `ui/review.gd`
 
-Verdict: **Leave `ui/main.gd` alone for now; split `ui/review.gd` selectively.**
+Verdict: **Leave both `ui/main.gd` and `ui/review.gd` alone for now.**
 
 Reviewed at `origin/main` (`6f40a95`), `origin/coach` (`9ad6d72`), with **0 open PRs** (`gh pr list --state open`).
 
-## Summary
+## Plain-language summary for Bruno
 
-- **Do not split `ui/main.gd` right now.** It *does* have real cross-area bugs—mostly from running course play-outs and pass tests inside the same controller as normal Maia games—but **6 of the 28 coach tickets** on `origin/coach` (`COACH-005`, `COACH-011`, `COACH-013`, `COACH-024`, `COACH-025`, `COACH-026`) edit `ui/main.gd`, and `COACH-025` takes the course off the screen entirely. Splitting it now would fight active work and reorganize code that is about to be disconnected.
-- **`ui/review.gd` is safe to split now** because **0 coach tickets** list it as a primary file. Only `COACH-025` mentions Review's Rook-endgames marker (`review.unit_requested`) and `tests/test_review.gd`.
-- Most of `ui/review.gd`'s high commit count is iterative layout and visual polish (`UI-026` alone is 36 commits), **not** cross-area failures. Even so, it does have real tangling between saved-game analysis and live side-line exploration, plus fragile layout/error wiring.
-- **Recommended plan (at most 3 PRs, each independent):**
-  1. **Do now (recommended):** extract side-line exploration and live analysis from `ui/review.gd`.
-  2. **Do now (optional):** extract layout geometry and the move-class legend popup from `ui/review.gd`.
-  3. **Wait until after `coach` / `COACH-025` (only if the course is revived):** extract course play-outs and pass-test orchestration from `ui/main.gd`.
-- **Add the missing tests listed in "Untested behaviour today" before touching each split's area.**
+You asked whether the two biggest files in the game are worth splitting up. **Our recommendation is to leave both files alone for now.**
+
+- **The main game screen (`ui/main.gd`)** runs almost everything outside a finished game: the start menu, normal matches, clocks, buttons, keyboard shortcuts, fullscreen focus mode, Survival mode, and the endgame course drills.
+- **The game-review screen (`ui/review.gd`)** shows a finished game or a saved game from History, displays Stockfish's evaluation and accuracy, lets you try out alternative moves ("what if I had played here?"), draws the move list and legend, and adjusts the layout for small windows.
+
+Why leave both alone? Almost every mix-up we found in the project's history was caught before its change ever reached the main game. On the review screen, **zero** try-out-move bugs reached players in the released game. On top of that, trying out alternative moves shares the same move-entry step and the same engine-lines display as normal game review, so pulling it apart would touch many places across the screen for little safety gained. Meanwhile, **5, possibly 6** upcoming coaching tasks edit the main game screen, and one of them removes the course from the screen altogether.
+
+| Option | What you gain | What you might notice breaking in the app | What happens if you do nothing |
+| --- | --- | --- | --- |
+| **Recommended: leave both alone for now** | Zero risk to the game, no clash with the coaching work, and no wasted work on course screens about to be hidden. | Nothing new. | Both files stay large, which is fine today—most real bugs that reached the main game were small layout, shortcut, or saved-analysis mismatches, better protected by a few missing tests than by reorganizing code. |
+| **Optional later: split try-out moves out of Review** | Clearer separation between reading a finished game and exploring "what if" moves. | Leaving a try-out line (via `Esc`, `Back to game`, clicking another move, or rematch), piece slide animations, the Stop button, error messages, board flip, or the two suggested engine lines. | Nothing urgent; only worth revisiting if future try-out-move edits start breaking normal game review. |
+| **Optional later: split layout and legend out of Review** | Fewer visual-polish edits in the same file as Stockfish analysis. | Small-window (`800×600`) spacing, wrapped error messages, evaluation-bar alignment, the move-class legend popup, player names when flipped, or accuracy hiding before analysis finishes. | Visual tweaks keep landing in the same file, though splitting alone still would not stop screen-sizing timing bugs. |
+| **Wait until after coaching: split course drills out of the main game screen** | Course drills and pass tests stop sharing buttons and clocks with normal games. | Entering or leaving drills, pass tests switching from puzzles to games, timeouts, hiding History saving, and clashes with the upcoming coaching tasks. | Low cost right now, since the upcoming coaching work is already about to hide the course from the screen. |
+
+If you want one small, safe improvement before coaching lands, add the missing tests listed below rather than splitting code—they guard the few bugs that actually reached the main game.
+
+---
+
+## Detailed engineering assessment
+
+### Summary of findings
+
+- **Leave `ui/main.gd` alone.** **5, possibly 6** of the 28 coach tickets on `origin/coach` touch it (`COACH-005`, `COACH-011`, `COACH-013`, `COACH-025`, `COACH-026`, plus `COACH-024` only if `ui/today.gd` needs a new signal), and `COACH-025` takes the course off the screen entirely. Only **2** cross-area bugs cited below (`e266c42`, `3157ff0`) reached `main` (alongside 2 event-order clock fixes).
+- **Leave `ui/review.gd` alone for now.** Although **0 coach tickets** list it as a primary file (only `COACH-025` mentions `review.unit_requested` and `tests/test_review.gd`), re-examining the real code and merge history weakens the case for an immediate split:
+  - Most of its commit count is iterative layout/visual polish (`UI-026` alone is 36 commits), not cross-area breakage.
+  - **0** side-line bugs (`9da07f5`, `7d96767`) escaped to `main`; both were caught inside PR #42 before merging. (The two queue/cache priority fixes previously grouped with them, `6f7d6f8` and `41517a5`, are from 2026-10-31—five days before side lines existed.)
+  - Side-line state is tightly coupled across **16 fields** (lists, UI nodes, engine objects, and flags—not "16 shared flags") and over a dozen methods on `Review`, including `_on_board_move()` (which handles both main-line and side-line moves) and `_update_engine_lines()` (which draws both saved-game and side-line engine lines).
+- **Optional deferred plan (at most 3 independent PRs, none recommended right now):**
+  1. *(Optional, deferred)* Extract side-line exploration from `ui/review.gd`—only if side-line changes start escaping bugs to `main`, and ideally after introducing a shared engine-lines widget.
+  2. *(Optional, lowest risk)* Extract layout geometry and the move-class legend popup from `ui/review.gd`—pure file-churn hygiene; does not prevent Godot timing bugs like `ea408a2`.
+  3. *(Deferred until after `coach` / `COACH-025`, and only if the course stays active)* Extract course play-outs and pass-test orchestration from `ui/main.gd`.
+- **Test-first guidance:** add relevant missing tests from "Untested behaviour today" before starting any optional split that touches that area.
 
 ## Size and churn
 
@@ -25,7 +49,7 @@ Measured across all **60 runtime GDScript files** under `core/`, `bot/`, `engine
 | `ui/main.gd` | 1,385 | 1,258 | 11.0% | 103 | 97 | 25 |
 | Combined | 2,960 | 2,716 | 23.5% | — | 10 touching both | — |
 
-For comparison, the next largest or most-changed runtime files are `ui/history_screen.gd` (819 lines, 30 commits / 28 non-merge), `ui/board_view.gd` (600 lines, 30 commits), `core/course.gd` (458 lines, 19 commits), `core/history.gd` (334 lines, 25 commits), `ui/home.gd` (294 lines, 27 commits), and `engine/analyser.gd` (288 lines, 14 commits).
+For comparison, the next largest or most-changed runtime files are `ui/history_screen.gd` (819 lines, 30 commits / 28 non-merge), `ui/board_view.gd` (600 lines, 30 commits), `core/course.gd` (458 lines, 19 commits), `core/board.gd` (435 lines, 6 commits), `core/history.gd` (334 lines, 25 commits), `ui/home.gd` (294 lines, 27 commits), and `engine/analyser.gd` (288 lines, 14 commits).
 
 Why the commit counts look so high: almost all work happened on feature branches before merging (`first-parent` is only 25 for `ui/main.gd` and 12 for `ui/review.gd`). On `ui/review.gd`, **45 non-merge commits** came from layout/visual passes (`UI-026`, `PR #35`, `UI-033`, `CLEAN-014`, `b5e4205`, `4f8a307`); **14 commits** came from `REV-007` through `REV-011`. On `ui/main.gd`, **19 non-merge commits** came from `LEARN-*`.
 
@@ -43,7 +67,7 @@ One top-level screen controller that owns every screen, engine, and game mode in
 | Global hotkeys and live settings | Handles `Ctrl+,` (blocked by any visible screen drawn above Settings), `F` flip, `Space` rematch, `Esc` resign, and `F11` focus; pushes every setting change straight into the boards, clocks, sound player, analysis queue, and Maia. | `_unhandled_key_input()` `L376-399`; `_covers_settings()` `L402-405`; `_apply()` `L1016-1058` |
 | Board sizing, flip, and F11 focus mode | Keeps the board square and centred, persists grip resizes, swaps player rows and names on flip, and enters/leaves fullscreen focus mode by reparenting the clocks, `draw_button`, `resign_button`, and `draw_notice` out of the side panel. | `_fit_board()`/`_board_fit_size()`/`_resize_board()` `L1062-1079`; `_set_flipped()` `L1082-1103`; `_set_focus()`/`_place_focus_clocks()` `L1106-1172` |
 | Side games / Survival mode | Hosts the Side games hub and Survival ladder, saves moves as they happen, talks to a separate Stockfish process at higher Survival levels, and suppresses History saving and clocks for Survival games. | Fields `L66-70`; `_show_side_games()`..`_on_stockfish_stopped()` `L608-704` |
-| Course navigation, play-outs, reviews, and pass tests | Routes Continue/Map/Unit/Theory/Solving, runs 3-position review checks, runs course play-outs judged move-by-move by tablebase, and runs the unit pass test (solving positions plus 2 tablebase-only play-outs)—all on the main game board and clock. | Fields `L71-87`; `_continue_course()`..`_edit_course_rating()` `L727-966`; `_finish_ended_playout()` `L1258-1264`; plus `_playout_active` guards in `L203, L214, L379, L409, L417, L454, L470, L505, L510, L561, L568, L1214, L1269, L1281` |
+| Course navigation, play-outs, reviews, and pass tests | Routes Continue/Map/Unit/Theory/Solving, runs 3-position review checks, runs course play-outs judged move-by-move by tablebase, and runs the unit pass test (solving positions plus 2 tablebase-only play-outs)—all on the main game board and clock. | Fields `L71-87`; `_continue_course()`..`_edit_course_rating()` `L727-966`; `_finish_ended_playout()` `L1258-1264`; plus 27 guard/reset lines outside `L727-966`: `_playout_active` (`L203, L214, L379, L409, L417, L454, L470, L505, L510, L558-561, L565, L568, L1199, L1214, L1227, L1269, L1281, L1338, L1344`) and `_test_active` (`L210, L291, L711, L1089, L1230`, plus shared `L1338, L1344`) |
 
 ### `ui/review.gd` (1,575 lines)
 
@@ -54,50 +78,57 @@ One screen script that mixes game replay, two different Stockfish analysis modes
 | Screen construction and legend/help UI | Builds the accuracy cards, 12-row move-class count table, progress/error widgets, icons, keyboard-accessible `HelpDialog`, `ClassLegend` popup, `Clocks` overlay, `BackHistory` button, and `UnanalysedNotice` / `Analyze` card in code. | `_ready()` `L96-447` (`HelpDialog` `L222-229`, `ClassLegend` `L230-317`, `ClassToggle` `L318-327`, `UnanalysedNotice` + `Analyze` `L393-446`) |
 | Hand-coded responsive layout and geometry | Switches between wide and compact (`800×600` or 4:3/narrower) layouts, wraps repertoire-exit rows, grows the unanalysed card, places header/list/nav rules and column heads, hugs the eval bar to the square board, and centres player labels/dots. | `_fit_exit_rows()` `L450-458`; `_fit_notice()` `L461-474`; `_compact()` `L477-478`; `_layout_review()` `L481-546`; `_place_rules()` `L549-567`; `_resize_classes()` `L570-604`; `_hug_eval_bar()` `L1035-1040`; `_update_player_labels()` `L1043-1064` |
 | Saved-game analysis (queued and direct) | Checks the JSON cache, prioritizes queued background analysis or spawns a direct Stockfish bridge/analyser, streams positions into classifications/accuracy/eval bar/graph, handles Stop/restore/errors, and reacts to queue signals. | `open_analysis()` `L872-907`; `_process()`/`_check_engine()`/`_engine_stopped()`/`_analysis_error()`/`_stop_analysis()`/`_restore_analysis()`/`_cancel_analysis()` `L910-1000`; `receive_position()`/`receive_positions()`/`_positions_changed()` `L1219-1243`; `_queue_position()`/`_queue_changed()` `L1553-1575` |
-| Side-line exploration and live engine lines | Lets the player try a different move anywhere in the game, pauses queued or direct game analysis while preserving its progress/error snapshot, runs a separate `LiveAnalysis` Stockfish process, resolves earlier undecided move classes (Book/Repertoire/Great/Miss), renders the two clickable engine lines, and restores the game on exit. | Fields `L48-63`; `_create_engine_lines()` `L608-643`; `_pause_for_line()`..`_update_engine_lines()` `L651-869`; `_build_line_rows()`/`_show_line()`/`_scroll_line()`/`_discard_line()`/`_back_to_game()` `L1089-1189` |
+| Side-line exploration and live engine lines | Lets the player try a different move anywhere in the game, pauses queued or direct game analysis while preserving its progress/error snapshot, runs a separate `LiveAnalysis` Stockfish process, resolves earlier undecided move classes (Book/Repertoire/Great/Miss), renders the two clickable engine lines (shared with saved-game review), and restores the game on exit. | Fields `L48-63` (16 fields: lists, UI node, engine objects, snapshot/flags); `_create_engine_lines()` `L608-643`; `_pause_for_line()`..`_update_engine_lines()` `L651-869`; `_build_line_rows()`/`_show_line()`/`_scroll_line()`/`_discard_line()`/`_back_to_game()` `L1089-1189` (plus coupling points listed under Optional split 1) |
 | Game presentation, navigation, annotations, and export | Presents a finished or History game with opening/repertoire badges, exit rows, and async Rook-endgame tablebase markers; draws mover clocks over the move tree; handles keyboard shortcuts (`Space`, `Esc`, `F`, `Left`/`Right`, `Enter`/`Space` on practice markers); updates summary, icons, board arrows, eval bar, and graph; builds PGN export, Lichess link, and move-time reconstruction. | `_input()` `L1004-1031`; `_on_board_move()` `L1068-1086`; `_step()`/`_show_ply()` `L1166-1216`; `_update_summary()`/`_refresh_classes()`/`_svg()`/`_class_icon()`/`_update_board_annotations()`/`_update_eval_bar()` `L1246-1362`; `present()`/`present_history()`/`_draw_clocks()`/`_badge_text()`/`move_times()`/`lichess_url()` `L1365-1551` |
 
 ## Real past regressions from git history
 
-Honest answer: **both files have genuine cross-area regressions, not just big-file noise**—though in `ui/review.gd` a large share of the commit history *is* routine layout tuning, whereas in `ui/main.gd` the regressions hit real gameplay isolation and shortcuts repeatedly.
+Most cited fixes were **caught while building (same PR)**—that is, introduced and fixed on the same feature branch before merging to `main`. Only **2** structural/cross-area regressions in `ui/main.gd` (plus 2 clock event-order bugs) and **4** regressions in `ui/review.gd` actually **reached `main`**.
 
 ### `ui/main.gd` — mode sharing and global-shortcut regressions
 
-1. **Course play-outs colliding with normal game actions (`cf2d630`, `483eff6`, `cebb2b3`, `92ad3cb`, `0480b34`):**
-   - `cf2d630` (*fix: isolate course games and explain results (LEARN-007)*): inside a course play-out, sandbox draw-claim, resign, draw-offer, hotkeys, and `_show_result()` could still fire and save a drill as a normal History game; a flag during a terminal move also lost to mate. Fixed by adding `_playout_active` guards in six handlers plus `_playout_flagged`.
-   - `483eff6` (*fix: end course game context on return to unit (LEARN-007)*): returning to the unit left `clock` non-null, so game hotkeys kept acting on a finished drill.
-   - `cebb2b3` (*fix: isolate and display pass test results (LEARN-008)*): pass-test play-outs reused `NewGameButton` and `clock` without resetting `NewGameButton.text` to `"New game"` or clearing `clock = null` on finish/error.
-   - `92ad3cb` and `0480b34` (*LEARN-011*): leaving a play-out or opening its result card left the shared `NewGameButton` visible and focused, so pressing Enter again could leave the result card or trigger a hidden button.
-2. **Focus mode colliding with Settings and overlays (`0023d1c`, `c4bd40f`, `872e635`, `411ab35`, `2a13608`, `3157ff0`):**
-   - `3157ff0` (*fix: allow review settings during draw notice (REV-007)*): after `45aa272` changed F11 focus mode to reparent `draw_notice` directly onto `main` after `settings_screen`, `_covers_settings()` (`get_children().slice(settings_screen.get_index() + 1)`) mistook that non-modal notice for a blocking screen and silently killed `Ctrl+,` in Review.
-   - `2a13608` (*fix: restore settings access in focused review (REV-007)*): focus mode had hidden `settings_screen` (`0023d1c`), so after `1ba9575` moved Settings above Review, entering Review from a focused game left Settings unreachable.
-   - `c4bd40f` (game-end result hidden in focus mode), `872e635` (match score visibility drifting across rematch/focus), and `411ab35` (saved draw-notice state leaking across games) show the same pattern: every new game-panel feature had to remember focus mode's private rules.
-3. **Shortcut gating, startup aborts, and rematch equality (`e266c42`, `79814e8`, `6cf6c50`):**
-   - `e266c42` (*fix(UI-020): Ctrl+, opens Settings on Home...*): adding `clock == null` in `2e9e8fa` to block game hotkeys on Home accidentally disabled `Ctrl+,` on Home and Custom game because both lived in `_unhandled_key_input`.
-   - `79814e8` (*fix: resume analysis when startup loses Maia (UI-017)*): early returns in `_start()` when Lc0 stopped during net load forgot `analysis_queue.resume()`, leaving background analysis paused.
-   - `6cf6c50` (*fix: keep player identity separate from rematch choices (UI-018)*): storing `player_name` inside `settings` interfered with rematch matching; player name had to be copied into a separate `named_settings` dict in `_show_result()`.
+1. **Course play-outs colliding with normal game actions — 0 reached `main`:**
+   - `cf2d630` (2026-11-08, PR #44, *LEARN-007*) — **caught while building (same PR)** (`e79ea91` added play-outs in PR #44): inside a course play-out, sandbox draw-claim, resign, draw-offer, hotkeys, and `_show_result()` could still fire and save a drill as a normal History game; a flag during a terminal move also lost to mate. Fixed with `_playout_active` guards and `_playout_flagged`.
+   - `483eff6` (2026-11-08, PR #44, *LEARN-007*) — **caught while building (same PR)**: returning to the unit left `clock` non-null, so game hotkeys kept acting on a finished drill.
+   - `cebb2b3` (2026-11-08, PR #44, *LEARN-008*) — **caught while building (same PR)** (`b6ecccc` added pass tests in PR #44): pass-test play-outs left `clock` (and both clock widgets) non-null on finish or error. *(The `"Back to the unit"` label on `NewGameButton` and its `"New game"` reset in `_start()` were introduced by `cebb2b3` itself, so only the leftover `clock` teardown was a pre-existing bug.)*
+   - `92ad3cb` and `0480b34` (2026-11-08, PR #47, *LEARN-011*) — **caught while building (same PR)** (`1b511ad` made the play-out exit button visible in PR #47): leaving a play-out or opening its result card left the shared `NewGameButton` visible and focused, so pressing Enter again could leave the result card or trigger a hidden button.
+2. **Focus mode colliding with Settings and overlays — 1 reached `main`:**
+   - `3157ff0` (2026-11-05, PR #42, *REV-007*) — **reached `main` (found while building PR #42)**: `45aa272` (merged in PR #41) reparented `draw_notice` directly onto `main` after `settings_screen`, so `_covers_settings()` (merged in PR #29) mistook that non-modal notice for a blocking screen and silently killed `Ctrl+,` while focused.
+   - `2a13608` (2026-11-05, PR #42, *REV-007*) — **caught while building (same PR)**: focus mode had hidden `settings_screen` (`0023d1c`, PR #8); once `1ba9575` moved Settings above Review inside PR #42, entering Review from a focused game left Settings unreachable.
+   - `0023d1c` (2026-10-24, PR #8, *UI-005*) — **caught while building (same PR)** (with `a12bbfe`, *UI-004*): Settings button overlapped Maia's clock and remained visible in focus mode.
+   - `c4bd40f` (2026-10-24, PR #8, *UI-004*) — **caught while building (same PR)**: game-end result hidden in focus mode.
+   - `872e635` (2026-10-30, PR #27, *UI-014*) — **caught while building (same PR)** (`477e051` added match score in PR #27): match score visibility drifted across rematch/focus.
+   - `411ab35` (2026-10-31, PR #36, *UI-023*) — **caught while building (same PR)** (`8f23607` redesigned the game screen in PR #36): saved draw-notice state leaked across games.
+3. **Shortcut gating, startup aborts, and rematch equality — 1 reached `main`:**
+   - `e266c42` (2026-10-31, PR #29, *UI-020*) — **reached `main`**: adding `clock == null` in `2e9e8fa` (merged in PR #28) to block game hotkeys on Home accidentally disabled `Ctrl+,` on Home and Custom game because both lived in `_unhandled_key_input`.
+   - `79814e8` (2026-10-31, PR #28, *UI-017*) — **caught while building (same PR)** (`b2a2bfe` added `analysis_queue.pause()` in PR #28): early returns in `_start()` when Lc0 stopped during net load forgot `analysis_queue.resume()`.
+   - `6cf6c50` (2026-10-31, PR #28, *UI-018*) — **caught while building (same PR)** (`c5e6d65` added `player_name` in PR #28): storing `player_name` inside `settings` broke rematch equality; it had to be copied into a separate `named_settings` dict in `_show_result()`.
 
-(Timing fixes like `169364a` and `0e44047`—ticking the clock before human drops and Maia replies—were genuine bugs too, though rooted in event order rather than file size.)
+*(Event-order timing fixes `169364a` in PR #10 and `0e44047` in PR #12 both **reached `main`** before being fixed—ticking the clock before human drops and Maia replies—though both were rooted in event order rather than file size.)*
 
-### `ui/review.gd` — noisy polish mixed with 4 real cross-area clusters
+### `ui/review.gd` — noisy polish mixed with 5 separate clusters
 
-Most of `ui/review.gd`'s fixes are small layout tweaks from `UI-026` and `PR #35` (margins, legend anchoring, wrap widths). That part is **churn, not cross-area breakage**. The real cross-area regressions are:
+Most of `ui/review.gd`'s fixes are small layout tweaks from `UI-026` and `PR #35` (margins, legend anchoring, wrap widths). That part is **churn, not cross-area breakage**. Separating the distinct clusters and their merge status:
 
-1. **Saved-game analysis vs live side-line exploration (`9da07f5`, `7d96767`, `6f7d6f8`, `41517a5`):**
-   - `9da07f5` (*fix: keep stopped game analysis and live errors independent (REV-008)*): clicking Stop during a side line hid the live engine's missing-Stockfish error banner and left `_direct_paused = true`, so returning to the main line restarted the analysis the player had just stopped.
-   - `7d96767` (*fix: analyse legal continuations after stored draws (REV-009)*): a terminal draw marker (`pv: []`) from the saved game leaked into side-line exploration and prevented live analysis of legal moves played past the stored draw.
-   - `6f7d6f8` and `41517a5` (*HIST-006*): opening a queued game with a cache vs a post-game review with a cache needed different priority rules split between `present_history()` and `open_analysis()`.
-2. **Dynamic layout reacting to late errors, resizes, and partial analysis (`ea408a2`, `40c6677`, `2684b94`, `0f2a650`):**
-   - `ea408a2` (*fix: keep the move list usable when Stockfish is missing (PR #45)*): when `AnalysisError` appeared after layout settled, Godot measured it ~1 px wide on the first pass, reserving >2,000 px vertically and crushing the move list to 14 px because `_layout_review()` listened to `visibility_changed` (`40c6677`) but not `minimum_size_changed`.
-   - `2684b94` (*fix: wait for complete review accuracy (UI-026)*): `ClassToggle` and `_resize_classes()` showed the accuracy `Summary` even before analysis finished, bypassing `_update_summary()`.
-   - `0f2a650` (*fix: retain compact review on narrow windows (UI-033)*): `size.x <= 800` had been duplicated in 4 places and had to be pulled into `_compact()`.
-3. **Global shortcuts vs overlays and embedded links (`decc073`, `da1a076`, `dfb1385`):**
-   - `da1a076` (*fix: suspend review shortcuts while settings is open (REV-007)*): Review's `_input()` handled `Space`/`Esc`/`F`/`Left`/`Right` even with Settings open above it.
-   - `decc073` (*REV-005*): `F` wasn't handled in Review, so it hit the wrong board or left the eval bar unflipped.
-4. **Async callbacks and board animation (`5d394b5`, `4f4aadc`, `767f39c`):**
-   - `5d394b5` (*fix: ignore callbacks from replaced reviews (REV-011)*): `OwnGameScan`'s async callback captured the old `TreeItem` `root` variable from `present()`, which gets freed when another game is presented (fixed by calling `_moves.get_root()`).
-   - `4f4aadc` (*fix: preserve review move animation (REV-007)*): `_show_ply()` and `_show_line()` reassigned `_board_view.game` even when the move had just been played on the board, cancelling its slide animation.
-   - `767f39c` (*fix: validate caches against expected game positions (REV-010)*): four different cache-check blocks inside `ui/review.gd` (plus History and Profile) had drifted and were unified into `Analyser.read_analysis()`.
+1. **Side-line exploration vs saved-game analysis — 0 reached `main`:**
+   - `9da07f5` (2026-11-05, PR #42, *REV-008*) — **caught while building (same PR)** (side lines were introduced in `c625954` on 2026-11-05, also in PR #42): clicking Stop during a side line hid the live engine's missing-Stockfish error banner and left `_direct_paused = true`, restarting the stopped analysis on exit.
+   - `7d96767` (2026-11-05, PR #42, *REV-009*) — **caught while building (same PR)**: a terminal draw marker (`pv: []`) from the saved game leaked into side-line exploration and blocked live analysis of legal continuations after stored draws.
+2. **Queue/cache priority (unrelated to side lines; 2026-10-31, 5 days before `c625954`) — 0 reached `main`:**
+   - `6f7d6f8` (2026-10-31, PR #28, *HIST-006*) — **caught while building (same PR)** (`b2a2bfe` added the analysis queue in PR #28): opening a queued game with a cache needed to promote its analysis priority in `open_analysis()`.
+   - `41517a5` (2026-10-31, PR #28, *HIST-006*) — **caught while building (same PR)**: post-game reviews with a current cache needed to reuse that cache instead of re-entering the queue.
+3. **Dynamic layout reacting to late errors, resizes, and partial analysis — 2 reached `main`:**
+   - `ea408a2` (2026-12-31, PR #45) — **reached `main`**: after `40c6677` (PR #35) listened only to `visibility_changed` and not `minimum_size_changed`, a late `AnalysisError` measured ~1 px wide on the first pass, reserving >2,000 px vertically and crushing the move list to 14 px.
+   - `0f2a650` (2026-11-01, PR #40, *UI-033*) — **reached `main`**: `size.x <= 800` had been duplicated in 4 places since PR #35 (`492fa63`) and had to be consolidated into `_compact()`.
+   - `40c6677` (2026-10-31, PR #35) — **caught while building (same PR)** (`c9122a5` built the side card in PR #35): an analysis error shown after layout settled wasn't re-laid out across the side column.
+   - `2684b94` (2026-10-31, PR #35, *UI-026*) — **caught while building (same PR)** (`492fa63` built compact class collapsing in PR #35): `ClassToggle` and `_resize_classes()` showed `Summary` before analysis finished, bypassing `_update_summary()`.
+4. **Global shortcuts vs overlays and embedded links — 1 reached `main`:**
+   - `dfb1385` (2026-11-08, PR #47, *UI-039*) — **reached `main`**: the Rook-endgames marker added in PR #44 (`28228f0`) was not keyboard-selectable and could not be activated without clashing with Review's rematch shortcut.
+   - `da1a076` (2026-11-05, PR #42, *REV-007*) — **caught while building (same PR)** (`1ba9575` moved Settings above Review in PR #42): Review's `_input()` handled shortcuts even while Settings was open above it.
+   - `decc073` (2026-10-30, PR #28, *REV-005*) — **caught while building (same PR)** (classified review landed in PR #28): `F` wasn't handled in Review, so it hit the wrong board or left the eval bar unflipped.
+5. **Async callbacks, animation, and cache validation — 1 reached `main`:**
+   - `767f39c` (2026-11-06, PR #43, *REV-010*) — **reached `main`**: four drifted cache-check blocks had accumulated across PRs `#28`, `#35`, and `#42` (plus History and Profile) before being unified into `Analyser.read_analysis()`.
+   - `5d394b5` (2026-11-08, PR #44, *REV-011*) — **caught while building (same PR)** (`28228f0` added `OwnGameScan` in PR #44): the async callback captured a `TreeItem` `root` variable freed when another game was presented (fixed by calling `_moves.get_root()`).
+   - `4f4aadc` (2026-11-05, PR #42, *REV-007*) — **caught while building (same PR)** (`c625954` added side lines in PR #42): `_show_ply()` and `_show_line()` reassigned `_board_view.game` even when the move had just been played on the board, cancelling its slide animation.
 
 ## Collision check: open PRs and `origin/coach`
 
@@ -114,19 +145,44 @@ Most of `ui/review.gd`'s fixes are small layout tweaks from `UI-026` and `PR #35
 | `COACH-025` | **Yes** (Primary) | **Indirect** (not Primary; body names `review.unit_requested`, primary tests include `tests/test_review.gd`) | Opens on Today and takes the course off the screen: removes Home's Continue/Course rows, rating dialog, Profile rating sentence, and Review's Rook-endgames marker/tablebase scan (which `ui/main.gd:260-264, 315-320` wires; `ui/review.gd:1449` skips the scan when those fields stay null). Leaves course code and `course.json` intact. |
 | `COACH-026` | **Yes** (Primary) | No | Adds the record page screen to `ui/main.gd`. |
 
-*(Note: `COACH-026` is a 6th `ui/main.gd` ticket alongside `005`, `011`, `013`, `024`, and `025`.)*
+*(Total touching `ui/main.gd`: **5, possibly 6** coach tickets—`COACH-005`, `011`, `013`, `025`, `026`, and `024` only if a new signal is needed.)*
 
 Nearby files touched by coach tickets: `ui/board_view.gd` (`COACH-008`), `engine/analyser.gd` (`COACH-007`, `COACH-017`), `core/classification.gd` (`COACH-007`), `core/tunables.gd` (`COACH-017`), and possibly `core/pgn.gd` (`COACH-016`). The remaining tickets (`001–004`, `006`, `009–010`, `012`, `014–015`, `018–023`, `027–028`) do not list `ui/main.gd` or `ui/review.gd`.
 
-**Takeaway:** Any structural split of `ui/main.gd` now risks conflicts with 6 coach tickets—especially course extraction, which `COACH-025` sidelines. Splits inside `ui/review.gd` (outside the Rook-endgames marker) stay clear of `origin/coach`.
+**Takeaway:** Any structural split of `ui/main.gd` now risks conflicts with **5, possibly 6** coach tickets—especially course extraction, which `COACH-025` sidelines. Splits inside `ui/review.gd` (outside the Rook-endgames marker) stay clear of `origin/coach`, though they are still not urgent today.
 
-## Recommendation: at most 3 splits (1 PR each)
+## Options if splitting later (at most 3 PRs, none recommended now)
 
-### 1. [Do now — recommended] Extract side-line exploration and live analysis from `ui/review.gd`
+Per `docs/tonight.md`, *"Leave them alone" is a valid answer.* Below are the only three splits worth keeping on file if future changes justify them.
 
-- **Scope (~360 lines):** fields `L48-63` (`_line_active` through `_leaving_for_game`), engine-lines UI and live search (`_create_engine_lines` `L608-643`, `_pause_for_line`..`_update_engine_lines` `L651-869`), and variation tree/navigation (`_build_line_rows`..`_scroll_line` `L1089-1163`, `_discard_line` `L1173-1184`). Leave the saved-game analysis, Rook-endgames marker, and `present()` in `ui/review.gd`.
-- **Plain-language benefit:** Separates "exploring what-if moves with a live engine" from "reading a finished game's saved analysis." They communicate through a small pause/resume and error-restore boundary instead of 16 shared flags—directly addressing the cluster behind `9da07f5` and `7d96767`.
-- **What could break:** Exiting a side line via `Esc`, `Back to game` row/button, game-move click, graph click, `First`/`Last`, or rematch; piece slide animation (`already_played`); `StopAnalysis` during a line; keeping live-engine errors separate from saved-game errors; flipping and annotations during a line. Also note: `tests/test_review.gd` directly reads private members (`_line_active`, `_line_index`, `_line_moves`, `_line_rows`, `_live_analysis`, `_refresh_line_classes`, `_show_line`, `_shown_engine_position`), so either keep thin forwarders on `Review` or update those test references in the same PR.
+### 1. [Optional — deferred] Extract side-line exploration and live analysis from `ui/review.gd`
+
+- **Scope (~360 lines, plus extensive cross-method coupling):**
+  - The 16 fields at `ui/review.gd:48-63` — **not** "16 shared flags": 5 variation-state values/lists (`_line_active`, `_line_moves`, `_line_index`, `_line_classes`, `_line_rows`), 1 shared UI container (`_engine_lines`), 4 live-engine objects/state (`_live_analysis`, `_live_bridge`, `_live_position`, `_live_failed`), and 6 analysis-pause/exit snapshot values (`_game_error`, `_game_error_visible`, `_line_progress_visible`, `_line_progress_value`, `_direct_paused`, `_leaving_for_game`).
+  - Core side-line block: `_create_engine_lines()` (`L608-643`), `_pause_for_line()`..`_finish_line_analysis()` (`L651-787`), `_build_line_rows()`..`_scroll_line()` (`L1089-1163`), and `_discard_line()` (`L1173-1184`).
+  - **Real coupling points across the rest of `ui/review.gd`:**
+    - `_ready()` (`L326` calls `_update_engine_lines()`; `L332` calls `_discard_line()`; `L359-366` routes `back`/`index`/main-line clicks with `if _line_active:`; `L369-370` connects `button_clicked` to `_back_to_game`)
+    - `_resize_classes()` (`L572`: `collapsed := compact or _line_active`; `L603`: calls `_update_engine_lines()`)
+    - `_request_rematch()` (`L647`: sets `_leaving_for_game = true`)
+    - `_play_engine_line()` (`L790-798`) and `_shown_engine_position()` (`L801-804`)
+    - `_update_engine_lines()` (`L807-869`: renders **both** saved-game and side-line engine lines into `_engine_lines`)
+    - `_stop_analysis()` (`L951`: clears `_direct_paused = false`)
+    - `_restore_analysis()` (`L963`: `if not (_line_active and _live_failed):` preserves live error)
+    - `_input()` (`L1018-1020`: `Esc` exits a side line before returning to History)
+    - `_on_board_move()` (`L1068-1086`: **starts every side line**, routes main-line moves to `_show_ply()`, updates `_line_*`, and calls `_pause_for_line()`, `_resize_classes()`, `_build_line_rows()`, and `_show_line()`)
+    - `_step()` (`L1167`: routes left/right stepping to `_show_line()`)
+    - `_show_ply()` (`L1193`: `_discard_line()`; `L1216`: `_update_engine_lines()`)
+    - `_positions_changed()` (`L1239`: `_refresh_line_classes()`; `L1243`: `_update_engine_lines()`)
+    - `_update_board_annotations()` (`L1317-1326`: draws side-line icon/arrow and live `best_move_arrow`)
+    - `_update_eval_bar()` (`L1349`: calls `_shown_engine_position()`)
+    - `present()` (`L1370-1371`: calls `_discard_line()` and resets `_leaving_for_game = false`)
+    - `_queue_position()` (`L1554`: suppresses queued updates while `_line_active`)
+    - `_queue_changed()` (`L1566-1568`: keeps progress bar frozen at `_line_progress_visible` / `_line_progress_value` while `_line_active`)
+- **Boundary problem (where `_on_board_move` and engine-line drawing would live):**
+  - `_on_board_move()` must stay connected to `_board_view.move_played` on `Review` because it first checks whether the move matches the saved game (`_game_moves[_ply]`) and advances via `_show_ply()`; only non-matching moves start or extend a side line. So `Review` would keep the entry point and still orchestrate pause, resize, and return-to-game transitions.
+  - `_update_engine_lines()` (`L807-869`, with `_create_engine_lines()` and `_play_engine_line()`) draws **both** saved-game lines and side-line lines in the same `EngineLines` container. Putting it inside a side-line module makes saved-game review depend on the side-line module just to display stored Stockfish lines; keeping it on `Review` leaves the side-line module unable to own its own display. A truly clean boundary would need a third shared engine-lines widget.
+- **Why downgraded from "do now" to optional/deferred:** Zero side-line bugs (`9da07f5`, `7d96767`) escaped to `main` (both were caught inside PR #42), and the coupling across 16+ functions—plus `tests/test_review.gd` directly reading private members (`_line_active`, `_line_index`, `_line_moves`, `_line_rows`, `_live_analysis`, `_refresh_line_classes`, `_show_line`, `_shown_engine_position`)—means a split now carries real churn and regression risk for no proven escape rate. Revisit only if side-line changes start breaking saved-game review on `main`.
+- **What could break:** Exiting a side line via `Esc`, `Back to game` row/button, game-move click, graph click, `First`/`Last`, or rematch; piece slide animation (`already_played`); `StopAnalysis` during a line; keeping live-engine errors separate from saved-game errors; flipping and annotations during a line.
 - **`origin/coach` collision risk:** **Low.** No coach ticket edits `ui/review.gd`; only `COACH-025` touches `tests/test_review.gd` around the Rook-endgames marker.
 - **Existing tests that catch regressions:**
   - `tests/test_review.gd::test_playing_a_different_move_starts_a_side_line_under_the_branch`
@@ -151,10 +207,10 @@ Nearby files touched by coach tickets: `ui/board_view.gd` (`COACH-008`), `engine
   - `tests/test_review.gd::test_side_line_preserves_book_and_repertoire_context_from_game_prefix`
   - `tests/test_review.gd::test_settings_over_review_controls_arrow_and_owns_keyboard`
 
-### 2. [Do now — optional] Extract Review layout geometry and class-legend popup from `ui/review.gd`
+### 2. [Optional — lowest risk] Extract Review layout geometry and class-legend popup from `ui/review.gd`
 
 - **Scope (~275–330 lines):** `ClassLegend` popup construction (`L230-317`), layout/sizing methods (`_fit_exit_rows`..`_resize_classes` `L450-604`, `_hug_eval_bar` `L1035-1040`, `_update_player_labels` `L1043-1064`), and optionally the `UnanalysedNotice` / `Analyze` card setup (`L393-446`).
-- **Plain-language benefit:** Moves visual positioning and popup building away from Stockfish logic and move navigation, so future visual tweaks stop churning the same file as analysis code. **Caveat:** this is moderate hygiene—it does *not* by itself prevent Godot timing bugs like `ea408a2`, which still require tests at `800×600` and `1280×800`. Do Split 1 first and decide if this is worth the extra PR.
+- **Benefit:** Lower coupling than Split 1; moves visual positioning and popup building away from Stockfish logic and move navigation, so future visual tweaks stop churning the same file as analysis code. **Caveat:** this is moderate hygiene—it does *not* by itself prevent Godot timing bugs like `ea408a2`, which still require tests at `800×600` and `1280×800`.
 - **What could break:** `800×600` compact layout vs `1280×800` layout, `AnalysisError` wrapping/sizing, `FooterSpace` drift on Stop, eval bar alignment, legend anchoring and keyboard dismiss, long repertoire-exit row wrapping, player dot/label placement on flip, and `ClassToggle` hiding/showing `Summary` when unanalysed. (`tests/test_review.gd` calls `review._resize_classes()` directly.)
 - **`origin/coach` collision risk:** **Low.** No coach ticket touches Review's layout or legend.
 - **Existing tests that catch regressions:**
@@ -179,11 +235,13 @@ Nearby files touched by coach tickets: `ui/board_view.gd` (`COACH-008`), `engine
 
 ### 3. [Wait until after `coach` / `COACH-025`] Extract course play-outs and pass-test orchestration from `ui/main.gd`
 
-- **Scope (~265 lines + ~14 guards):** fields `L71-87`, `_continue_course()`..`_edit_course_rating()` (`L727-966`), `_finish_ended_playout()` (`L1258-1264`), and the `_playout_active` branches scattered through normal game handlers (`L203, L214, L379, L409, L417, L454, L470, L505, L510, L561, L568, L1214, L1269, L1281`).
-- **Plain-language benefit:** Targets the exact seam that caused the sharpest `ui/main.gd` regressions (`cf2d630`, `483eff6`, `cebb2b3`, `92ad3cb`, `0480b34`), giving course drills their own lifecycle instead of piggybacking on sandbox handlers via `_playout_active` checks.
-- **Why wait:** `COACH-025` removes all on-screen course paths (leaving course code dormant), and five other coach tickets (`005`, `011`, `013`, `024`, `026`) also edit `ui/main.gd`. Only do this split after `coach` lands **and** only if the course stays actively maintained.
+- **Scope (~265 lines + 27 guard/reset lines outside `L727-966`):** fields `L71-87`, `_continue_course()`..`_edit_course_rating()` (`L727-966`), `_finish_ended_playout()` (`L1258-1264`), plus:
+  - **22 `_playout_active` lines:** `L203, L214, L379, L409, L417, L454, L470, L505, L510, L558, L559, L560, L561, L565, L568, L1199, L1214, L1227, L1269, L1281, L1338, L1344`
+  - **5 additional `_test_active` lines outside `L727-966` (plus shared `L1338, L1344`):** branches at `L210, L291, L1089, L1230` and the `_test_active = false` reset in `_show_home()` (`L711`).
+- **Benefit:** Gives course drills their own lifecycle instead of piggybacking on normal game handlers via `_playout_active` / `_test_active` checks—targeting the cluster behind `cf2d630`, `483eff6`, `cebb2b3`, `92ad3cb`, and `0480b34` (though note all 5 were caught before merging to `main`).
+- **Why wait:** `COACH-025` removes all on-screen course paths (leaving course code dormant), and other coach tickets (`005`, `011`, `013`, `026`, and possibly `024`) also edit `ui/main.gd`. Only do this split after `coach` lands **and** only if the course stays actively maintained.
 - **What could break:** Entering/exiting play-outs, pass-test transitions from solving to the 2 tablebase play-outs, leaving via `Back to the unit`, flags during terminal moves, suppressing History saving and sandbox buttons/hotkeys, and `tests/test_course_screens.gd` reaching directly into private fields (`_continue_course`, `_on_flagged`, `_playout_active`, `_show_course_map`, `_show_course_part`, `_show_unit`, `_start_test_playout`, `_test_active`, `_test_playouts`, `_test_results`, `_test_unit`).
-- **`origin/coach` collision risk:** **High** if done before `COACH-025` (direct collision with `COACH-025`, likely conflicts with `005`, `011`, `013`, `024`, `026`); **low** afterward.
+- **`origin/coach` collision risk:** **High** if done before `COACH-025` (direct collision with `COACH-025`, likely conflicts with `005`, `011`, `013`, `026`, and possibly `024`); **low** afterward.
 - **Existing tests that catch regressions:**
   - `tests/test_course_screens.gd::test_review_check_grades_three_positions_once_and_keeps_mastery`
   - `tests/test_course_screens.gd::test_pass_test_runs_positions_and_playouts_and_lists_misses`
@@ -208,35 +266,36 @@ Nearby files touched by coach tickets: `ui/board_view.gd` (`COACH-008`), `engine
 
 **What we are *not* proposing to split:** F11 focus mode (`ui/main.gd:1106-1172`, ~67 lines) and Survival (`ui/main.gd:608-704`, ~97 lines). Focus mode is small and tightly coupled to `main.tscn`'s node tree (its main historical trap—`draw_notice` reparenting breaking `_covers_settings()`—is already covered by `tests/test_review.gd::test_settings_open_in_review_while_focused_draw_notice_is_visible`). Survival is still a first playable version with minimal test coverage; add tests before considering moving it.
 
-*(Note for Split 1/2: `tests/test_freezes.gd::test_cached_review_classifies_once` subclasses `ui/review.gd` and overrides `_refresh_classes()`, so keep `_refresh_classes()` on `Review`.)*
+*(Note for any future `ui/review.gd` split: `tests/test_freezes.gd::test_cached_review_classifies_once` subclasses `ui/review.gd` and overrides `_refresh_classes()`, so keep `_refresh_classes()` on `Review`.)*
 
 ## Untested behaviour today
 
-Add tests for the relevant items **before** starting any split that touches them.
+Add tests for the relevant items **before** starting any optional split that touches them.
 
-### `ui/review.gd` (relevant before Splits 1 and 2)
+### `ui/review.gd`
 
-- **Queued game finishes while exploring a side line** (`ui/review.gd:1558-1575`, `_queue_was_pending`): `test_side_line_freezes_queued_game_progress_stop_works_and_rematch_keeps_pause` cancels via Stop rather than letting a queued game finish during `_line_active`.
+- **Queued game's file disappearing or being removed from the queue by another caller during a side line** (`ui/review.gd:1562-1564`, `core/analysis_queue.gd:64-66, 119-133`): because `ui/review.gd:659` calls `analysis_queue.pause()`—which cancels running analysis and blocks `_start_next()` (`core/analysis_queue.gd:107-110, 154-155`)—a queued game cannot finish via Stockfish analysis during `_line_active`. The branch at `L1562-1564` can only run when the game is removed (for example, file deleted on disk and pruned by `AnalysisQueue._process()`, or removed via Stop—the Stop case is already exercised by `test_side_line_freezes_queued_game_progress_stop_works_and_rematch_keeps_pause`).
 - **Queue error banner shown in Review** (`ui/review.gd:1574-1575`): no test sets a non-empty `analysis_queue.error` while Review is open and checks `AnalysisError`.
 - **Direct analyser bridge stopping mid-run** (`ui/review.gd:938-940`, `_engine_stopped()`): `test_live_engine_updates_only_shown_position_pauses_queue_and_restores_errors` emits `stopped` on the *live* bridge, not `_analysis_bridge`.
 - **Pressing the `BackHistory` action button** (`ui/review.gd:384-391`): `test_history_screen.gd::test_open_review_from_history_and_return_with_escape` asserts `BackHistory.visible` and returns via `Esc`, never pressing the button.
 - **`draw_at_end = true` passed through `present_history()`** (`ui/review.gd:1471-1500`): all 3 existing `present_history()` calls in `tests/test_review.gd` (`L20`, `L862`, `L1355`) pass `false`.
 - **Clicking the `Back to game` button icon (column 2)** (`ui/review.gd:369-370`, `button_clicked`): tests select the `Back to game` text cell via `item_selected`, not the icon button signal.
-- **Playing a board move matching the main line while not in a side line** (`ui/review.gd:1071-1073`): engine-line click coverage exists (`test_engine_line_click_plays_matching_game_prefix_and_replaces_side_continuation`), but dragging/playing the matching move directly on the board without entering a side line is not explicitly asserted.
 
-### `ui/main.gd` (relevant before Split 3 or any future `main.gd` work)
+### `ui/main.gd`
 
 - **Course persistence-failure messages** (`ui/main.gd:809, 816, 875, 957`): no test triggers a failed write for a review check (`"Could not save your review check. Try Commit again."`), pass-test attempt (`"Could not save your attempt. Please try again."`), or play-out pass (`"Could not save your pass. Please retry."`).
-- **Editing the course rating from the map and returning** (`ui/main.gd:961-966`, `_edit_course_rating()`): zero test references to `edit_requested` or `profile.back_requested`. (Also note: each call connects another lambda without disconnecting.)
 - **Survival win, draw, Stockfish moves, and Stockfish crash** (`ui/main.gd:658-704`): `tests/test_survival.gd::test_home_opens_the_hub_and_a_run_plays_on_the_game_screen` only covers starting, playing `e2e4`, leaving, resuming, and resigning a loss.
 - **`unsaved-<usec>.pgn` analysis cache path when `history.save()` fails** (`ui/main.gd:1312-1314`): `tests/test_history.gd` verifies the visible `History:` error message, not the fallback `review_analysis_path`.
 - **Missing Maia weights banner** (`ui/main.gd:329-331`): no test checks the `"The Maia nets are missing..."` message when Lc0 starts cleanly but weights are absent.
 - **`_apply()` wiring for `analysis_threads`, `auto_claim`, `volume`, and `sound_theme` in `Main`** (`ui/main.gd:1016-1058`): `tests/test_settings.gd` verifies storing/loading those preferences, but no test checks that changing them live updates `main.analysis_queue.maximum`, `main.board_view.game.auto_claim`, the audio bus, or `sound_player`.
 
+*(Separate code note—not a "no test" gap: editing the course rating from the map and returning **is** already tested in `tests/test_course_screens.gd:344-347`. However, `_edit_course_rating()` at `ui/main.gd:966` connects a new lambda to `profile.back_requested` on every call without disconnecting, and the test only presses Edit once, so repeated signal connection itself is not asserted.)*
+
 ## Method and what was not checked
 
 - Study only: no runtime code, scenes, tests, or `docs/tonight.md` were edited.
-- Read `ui/main.gd` (1,385 lines) and `ui/review.gd` (1,575 lines) in full, `docs/tonight.md`, `docs/audits/2026-11-05-d0920a0.md`, git logs and diffs for fix commits touching both files, all 28 coach tickets on `origin/coach` (`9ad6d72`), `gh pr list --state open`, and targeted sections of the tests referencing `main.tscn`/`review.tscn`.
-- Every commit hash, line number, and test name above was verified directly against `git show`, `Select-String`, and file reads.
+- Read `ui/main.gd` (1,385 lines), `ui/review.gd` (1,575 lines), `core/analysis_queue.gd` (272 lines), `docs/tonight.md`, relevant diffs and commit ancestry on `origin/main` (`6f40a95`), all 28 coach tickets on `origin/coach` (`9ad6d72`), `gh pr list --state open`, and the cited sections of `tests/test_review.gd`, `tests/test_course_screens.gd`, and `tests/test_history_screen.gd` (plus function-name listings for `tests/test_freezes.gd`, `tests/test_home.gd`, and `tests/test_survival.gd`).
+- Hashes, dates, PR merge attributions, line counts, and test function names were verified via `git show`, `git merge-base --is-ancestor`, `Select-String`, and direct file reads.
+- "Untested behaviour today" was checked via text search and manual reading of the cited tests and diffs—**not** runtime line coverage.
 - Not run: the Godot test gate (`godot --headless -s tests/run.gd`) was not run because no code changed. Local worktrees under `t3/coach-*` were noticed in `git branch -a` but not inspected; only `origin/coach` (`9ad6d72`) and `origin/main` (`6f40a95`) were inspected.
-- Not checked individually: `ui/main.tscn`, `ui/review.tscn`, and the non-Main/Review tests.
+- Not checked individually: `ui/main.tscn`, `ui/review.tscn`, and tests outside the Main/Review/Course/History/Home/Survival/Freezes files listed above.
