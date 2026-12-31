@@ -168,6 +168,8 @@ func _ready() -> void:
 		_layout_review())
 	# An error can appear after layout settles: place it when it shows.
 	$Margin/Content/AnalysisError.visibility_changed.connect(_layout_review)
+	# Its wrapped height settles only after the layout gives it a width.
+	$Margin/Content/AnalysisError.minimum_size_changed.connect(_layout_review)
 	_graph.ply_selected.connect(_show_ply.bind(true))
 	_board_view.move_played.connect(_on_board_move)
 	_board_view.resized.connect(_update_player_labels)
@@ -1143,6 +1145,8 @@ func _show_line(index: int, announce := false, already_played := false) -> void:
 	else:
 		_moves.deselect_all()
 	_moves.set_block_signals(false)
+	if _line_index > 0:
+		_scroll_line.call_deferred()
 	if announce and before != _line_index and _line_index > 0:
 		_board_view.request_move_sounds(san)
 	_search_shown_position()
@@ -1150,6 +1154,13 @@ func _show_line(index: int, announce := false, already_played := false) -> void:
 	_update_eval_bar()
 	_update_engine_lines()
 	_board_view.queue_redraw()
+
+
+func _scroll_line() -> void:
+	if _line_active and _line_index > 0:
+		if _line_index == _line_moves.size():
+			_moves.scroll_to_item(_line_rows[_line_index])
+		_moves.scroll_to_item(_line_rows[_line_index - 1])
 
 
 func _step(delta: int) -> void:
