@@ -28,6 +28,9 @@ const Solving = preload("res://ui/solving.tscn")
 const Playout = preload("res://ui/playout.tscn")
 const PassTest = preload("res://ui/pass_test.tscn")
 const PlayoutJudge = preload("res://core/playout_judge.gd")
+const SideGames = preload("res://ui/side_games.gd")
+const Survival = preload("res://core/survival.gd")
+const SurvivalScreen = preload("res://ui/survival.gd")
 
 const WINNERS := {"1-0": "White wins", "0-1": "Black wins", "1/2-1/2": "Draw"}
 const MIN_BOARD_SIZE := 320
@@ -57,6 +60,14 @@ var theory_pointer = TheoryPointer.instantiate()
 var solving = Solving.instantiate()
 var playout = Playout.instantiate()
 var pass_test = PassTest.instantiate()
+var side_games = SideGames.new()
+var survival = SurvivalScreen.new()
+# The Survival run; created on first use so scene tests can supply isolated storage.
+var survival_run
+# The board holds a Survival game, being played or just finished.
+var _run_active := false
+# Survival's opponent past the Maia levels; null until needed.
+var _stockfish
 var _test_active := false
 var _test_unit := {}
 var _test_positions := []
@@ -198,6 +209,8 @@ func _ready() -> void:
 	$Layout/Side/Actions/NewGameButton.pressed.connect(func():
 		if _test_active:
 			_show_unit(_test_unit)
+		elif _run_active:
+			_show_survival()
 		elif _playout_active:
 			_show_unit(_playout_unit)
 		else:
@@ -222,6 +235,7 @@ func _ready() -> void:
 	$Home.started.connect(_start)
 	$Home.custom_requested.connect(_show_setup)
 	$Home.history_requested.connect(_show_history)
+	$Home.side_games_requested.connect(_show_side_games)
 	$Home.settings_requested.connect(func(): settings_screen.get_node("Panel").show())
 	setup.get_node("Center/Form/Back").pressed.connect(_show_home)
 	setup.get_node("OpeningPicker").catalog_ready.connect(func(_error):
@@ -262,6 +276,15 @@ func _ready() -> void:
 	add_child(solving)
 	add_child(playout)
 	add_child(pass_test)
+	add_child(side_games)
+	add_child(survival)
+	side_games.back_requested.connect(_show_home)
+	side_games.survival_requested.connect(_show_survival)
+	survival.back_requested.connect(_show_side_games)
+	survival.start_requested.connect(func(price: int):
+		survival_run.start(price)
+		_show_survival())
+	survival.play_requested.connect(_start_survival_game)
 	pass_test.back_requested.connect(func(): _show_unit(_test_unit))
 	pass_test.start_requested.connect(_begin_test)
 	pass_test.retry_requested.connect(func():
@@ -404,6 +427,7 @@ func _start(new_settings: Dictionary) -> void:
 	if _starting or not uci.error.is_empty():
 		return
 	_starting = true
+	_run_active = new_settings.has("opponent")
 	var started_at := Time.get_ticks_msec()
 	searching.present(new_settings)
 	searching.move_to_front()
@@ -430,7 +454,7 @@ func _start(new_settings: Dictionary) -> void:
 		if _playout_active:
 			_playout_start_failed(uci.error)
 		return
-	searching.status("Loading Maia %s…" % new_settings.level.trim_prefix("maia-"))
+	searching.status("Loading %s…" % new_settings.get("opponent", "Maia " + new_settings.level.trim_prefix("maia-")))
 	var ready := [false]
 	var on_ready := func(): ready[0] = true
 	uci.level_ready.connect(on_ready, CONNECT_ONE_SHOT)
@@ -486,6 +510,9 @@ func _start(new_settings: Dictionary) -> void:
 		if _playout_active:
 			_playout_start_failed(error)
 			return
+		if _run_active:
+			_show_survival(error)
+			return
 		setup.show()
 		var status: Label = setup.get_node("Center/Form/Missing")
 		status.text = error
@@ -517,22 +544,28 @@ func _start(new_settings: Dictionary) -> void:
 	board_view.game.auto_claim = preferences.get_value("auto_claim")
 	resign_key = ResignKey.new(Time.get_ticks_msec)
 	move_list.reset()
+	# A Survival game left halfway.
+	for move in new_settings.get("moves", []):
+		var san: String = game.board.san(move)
+		if not game.play(move):
+			break
+		move_list.add(san)
 	result_label.text = ""
 	result_label.hide()
 	claim_draw.disabled = true
 	clock = Clock.new(settings.control, Time.get_ticks_msec)
 	resign_button.disabled = false
 	resign_button.visible = not _playout_active
-	draw_button.visible = not _playout_active
-	$Layout/Side/Actions/NewGameButton.visible = _playout_active
-	$Layout/Side/Actions/NewGameButton.text = "Back to the unit" if _playout_active else "New game"
+	draw_button.visible = not _playout_active and not _run_active
+	$Layout/Side/Actions/NewGameButton.visible = _run_active or _playout_active
+	$Layout/Side/Actions/NewGameButton.text = "Leave" if _run_active else "Back to the unit" if _playout_active else "New game"
 	$Layout/Side/Actions/RematchButton.hide()
 	_draw_offered = false
 	_draw_moves_left = 0
-	draw_button.disabled = _playout_active
+	draw_button.disabled = _playout_active or _run_active
 	draw_notice.hide()
 	draw_notice_timer.stop()
-	maia.clock = null if _playout_active else clock
+	maia.clock = null if _playout_active or _run_active else clock
 	maia.control = settings.control
 	maia.level = settings.level
 	clock.flagged.connect(_on_flagged)
@@ -541,8 +574,17 @@ func _start(new_settings: Dictionary) -> void:
 			sound_player.play("low_time"))
 	white_clock.clock = clock
 	black_clock.clock = clock
+	# Without a clock its empty box would only cut the names short.
+	white_clock.visible = not _run_active
+	black_clock.visible = not _run_active
+	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER if _run_active else HORIZONTAL_ALIGNMENT_LEFT
 	_set_flipped(human == "b")
 	sound_player.play("game_start")
+	if _run_active:
+		_show_run_tally()
+		if game.is_over():
+			_show_result()
+			return
 	_next_turn()
 
 
@@ -563,7 +605,109 @@ func _show_setup() -> void:
 	setup.show()
 
 
+func _show_side_games() -> void:
+	if survival_run == null:
+		survival_run = Survival.new()
+	$Home.hide()
+	survival.hide()
+	side_games.present(survival_run)
+
+
+# Between games; also leaves the game on the board, whose moves are already saved.
+func _show_survival(message := "") -> void:
+	_stop_run_game()
+	_set_focus(false)
+	_run_active = false
+	side_games.hide()
+	survival.present(survival_run, preferences, message)
+
+
+func _start_survival_game() -> void:
+	if not uci.error.is_empty():
+		_show_survival(uci.error)
+		return
+	survival.hide()
+	var opponent: Dictionary = survival_run.opponent()
+	# Lc0 needs some net loaded even when Stockfish plays.
+	_start({"colour": survival_run.colour(), "level": "maia-%d" % (opponent.level if opponent.level else 1900),
+			"control": "none", "opening": "Free", "start_fen": survival_run.start_fen(),
+			"moves": survival_run.moves.duplicate(), "opponent": opponent.name, "nodes": opponent.nodes})
+
+
+func _stop_run_game() -> void:
+	if clock:
+		clock.stop()
+	clock = null
+	white_clock.clock = null
+	black_clock.clock = null
+	maia.begin_game(null)
+	if _stockfish:
+		_stockfish.stop_search()
+	board_view.cancel_premoves()
+	board_view.mouse_filter = MOUSE_FILTER_IGNORE
+	analysis_queue.resume()
+
+
+func _show_run_tally() -> void:
+	var game = board_view.game
+	var tally := Survival.tally(game.start_fen, game.moves, human)
+	result_label.text = "Game %d  ·  captured %d  ·  lost %d" % [survival_run.passed + 1, tally.captured, Survival._value(tally.lost)]
+	result_label.visible = not focus
+
+
+func _finish_run_game() -> void:
+	# Already finished: only a running game has a clock.
+	if clock == null:
+		return
+	_stop_run_game()
+	_set_focus(false)
+	var game = board_view.game
+	var outcome := "drawn" if game.result == "1/2-1/2" else ("won" if (game.result == "1-0") == (human == "w") else "lost")
+	var tally: Dictionary = survival_run.finish(game.moves, outcome)
+	var ending: String = {"won": "You won by %s: +%d points." % [game.reason, tally.captured],
+			"drawn": "Draw by %s: you go on, without points." % game.reason,
+			"lost": "You lost by %s. The run ends. Games survived: %d." % [game.reason, survival_run.passed]}[outcome]
+	result_label.text = ending
+	result_label.show()
+	claim_draw.disabled = true
+	resign_button.hide()
+	$Layout/Side/Actions/NewGameButton.text = "Continue"
+	sound_player.play("game_end")
+
+
+func _ask_stockfish(game) -> void:
+	if _stockfish == null:
+		_stockfish = UCI.new("engine/stockfish/stockfish.exe", "Stockfish")
+		add_child(_stockfish)
+		_stockfish.stopped.connect(_on_stockfish_stopped)
+		if not _stockfish.start():
+			_on_stockfish_stopped()
+			return
+	var ply: int = game.moves.size()
+	_stockfish.request_search(PackedStringArray(["position fen %s moves %s" % [game.start_fen, " ".join(game.moves)], "go nodes %d" % settings.nodes]),
+			func(line: String) -> void:
+				if line.begins_with("bestmove "):
+					# Deferred: the bridge is still inside its own reply handling here.
+					_on_stockfish_move.call_deferred(line.split(" ")[1], game, ply))
+
+
+func _on_stockfish_move(move: String, game, ply: int) -> void:
+	if clock != null and board_view.game == game and game.moves.size() == ply:
+		board_view.play(move)
+
+
+func _on_stockfish_stopped() -> void:
+	var error: String = _stockfish.error
+	_stockfish.queue_free()
+	_stockfish = null
+	if _run_active:
+		_show_survival.call_deferred(error)
+
+
 func _show_home() -> void:
+	_run_active = false
+	side_games.hide()
+	survival.hide()
 	_test_active = false
 	_review_active = false
 	pass_test.hide()
@@ -696,6 +840,8 @@ func _start_test_playout() -> void:
 	_playout_previous_fen = position.fen
 	_playout_moves = 0
 	_playout_flagged = ""
+	white_clock.show()
+	black_clock.show()
 	human = position.side
 	settings = {"colour": human, "level": course.maia_level(), "control": "none", "opening": "Free", "start_fen": position.fen}
 	board_view.game = Game.new(position.fen)
@@ -940,7 +1086,7 @@ func _set_flipped(flipped: bool) -> void:
 	bot.get_parent().move_child(bot, 0)
 	player.get_parent().move_child(player, -1)
 	$Layout/Side.move_child(claim_draw.get_parent(), -1)
-	bot.get_node("Name").text = "Perfect opponent" if _test_active else "Maia"
+	bot.get_node("Name").text = "Perfect opponent" if _test_active else settings.get("opponent", "Maia")
 	bot.get_node("Name/Colour").hide()
 	# The player's name and colour centre as a pair; Maia's name alone.
 	bot.get_node("Name").vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -1062,6 +1208,9 @@ func _on_move_played(san: String) -> void:
 		clock.moved(mover)
 	_move_clocks.append(clock.left(mover))
 	_recording_move = false
+	if _run_active:
+		survival_run.record(game.moves)
+		_show_run_tally()
 	if _playout_active:
 		if not _playout_flagged.is_empty():
 			_finish_playout("Out of time" if _playout_flagged == human else "Play-out failed", "Your time ran out." if _playout_flagged == human else "Maia ran out of time.")
@@ -1131,6 +1280,9 @@ func _on_flagged(side: String) -> void:
 func _show_result() -> void:
 	if _playout_active or playout.visible:
 		return
+	if _run_active:
+		_finish_run_game()
+		return
 	analysis_queue.resume()
 	draw_button.disabled = true
 	draw_button.hide()
@@ -1196,6 +1348,9 @@ func _next_turn() -> void:
 					_test_playout_error(answer.get("error", "Tablebase probe failed."))
 				else:
 					board_view.play(move))
+			return
+		if _run_active and settings.nodes > 0:
+			_ask_stockfish(game)
 			return
 		var start_time: int = Clock.CONTROLS[settings.control][0] if Clock.CONTROLS.has(settings.control) else Clock.PLAY_OUT_CONTROLS[settings.control][0]
 		maia.think(game, clock.left(game.board.side_to_move), start_time)
