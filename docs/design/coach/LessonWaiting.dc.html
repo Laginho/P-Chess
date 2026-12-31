@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lesson · Sent, the coach is reading</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700;800&amp;display=swap">
+<style>
+body{margin:0}
+button,textarea{font-family:inherit}
+textarea::placeholder{color:#8a857c;opacity:1}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #1f1e1c; color: #ece9e4; font-family: 'Noto Sans', system-ui, sans-serif; padding: 40px; display: flex; gap: 40px">
+<dc-import name="Board" fen="r1bqkbnr/pppp1ppp/8/4p3/2BnP3/5N2/PPPP1PPP/RNBQK2R" size="720" marks="" last="" arrow="" hint-size="720px,720px"></dc-import>
+<div style="flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+<header style="display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 12px">
+<button aria-label="Leave the lesson" style="width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; background: #2b2a27; color: #ece9e4; border: 1px solid #45423d; border-radius: 8px; cursor: pointer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<h1 style="flex: 1 1 0; margin: 0; font-size: 20px; font-weight: 800">Lesson, step 3 of 7</h1><span style="display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #b9d68f"><span aria-hidden="true" style="width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; background: #7fa650"></span>Coach is here</span>
+</div>
+<div role="img" aria-label="Lesson, step 3 of 7" style="display: flex; gap: 4px"><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #7fa650"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #7fa650"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #ece9e4"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div></div>
+</header>
+<div role="log" aria-label="Conversation" style="flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 18px"><div style="display: flex; flex-direction: column; gap: 5px; max-width: 92%"><div style="font-size: 13px; font-weight: 700; color: #a8a49c">Coach</div><div style="font-size: 17px; line-height: 1.5">You are White. What do you play, and what do you expect back?</div></div>
+<div style="align-self: flex-end; max-width: 85%; padding: 11px 14px; background: #363430; border-radius: 12px; font-size: 16px; line-height: 1.45"><div style="font-size: 16px; font-weight: 700; margin-bottom: 4px">4. Nxe5 d6 5. Nf3</div>The e5 pawn is free. If he attacks my knight with the d-pawn, I just go back.</div>
+<div role="status" style="display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: #a8a49c"><span aria-hidden="true" style="display: flex; gap: 4px"><span style="width: 7px; height: 7px; border-radius: 50%; background: #a8a49c; opacity: 1"></span><span style="width: 7px; height: 7px; border-radius: 50%; background: #a8a49c; opacity: 0.65"></span><span style="width: 7px; height: 7px; border-radius: 50%; background: #a8a49c; opacity: 0.35"></span></span>Your coach is reading your answer</div></div>
+<section aria-label="Reply" style="background: #2b2a27; border: 1px solid #45423d; border-radius: 10px; padding: 18px;  display: flex; flex-direction: column; gap: 10px"><textarea id="reply" aria-label="Reply or ask" placeholder="Reply or ask" style="outline: 3px solid #ece9e4; outline-offset: 3px; box-sizing: border-box; width: 100%; height: 60px; padding: 12px; resize: none; background: #1f1e1c; color: #ece9e4; border: 1px solid #6b665e; border-radius: 8px; font-size: 16px; line-height: 1.45"></textarea><div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px"><button style="box-sizing: border-box; min-height: 48px; padding: 0 18px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 8px; font-size: 16px; cursor: pointer; background: #363430; color: #ece9e4; border: 1px solid #45423d; font-weight: 700; ">Try another line</button><button disabled style="box-sizing: border-box; min-height: 48px; padding: 0 18px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 8px; font-size: 16px; cursor: pointer; background: #7fa650; color: #141412; border: 0; font-weight: 800; opacity: 0.45">Send</button></div></section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

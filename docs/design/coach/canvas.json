@@ -1,0 +1,295 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-30T20:00:00Z"
+ },
+ "title": "P-Chess coach screens",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Answering"
+  },
+  "LessonWaiting.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Sent, the coach is reading"
+  },
+  "LessonReply.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · After the coach replies"
+  },
+  "LessonRetry.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Trying another line"
+  },
+  "LessonHint.dc.html": {
+   "x": 5440,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Hint"
+  },
+  "LessonSolution.dc.html": {
+   "x": 0,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Solution"
+  },
+  "LessonTalk.dc.html": {
+   "x": 1360,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · The coach explains"
+  },
+  "LessonBlock.dc.html": {
+   "x": 2720,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Block, no comments"
+  },
+  "LessonNoCoach.dc.html": {
+   "x": 4080,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · No coach listening"
+  },
+  "LessonClosing.dc.html": {
+   "x": 5440,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Lesson · Lesson done"
+  },
+  "LessonAnswerSmall.dc.html": {
+   "x": 0,
+   "y": 2280,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Answering"
+  },
+  "LessonWaitingSmall.dc.html": {
+   "x": 1360,
+   "y": 2280,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Sent, the coach is reading"
+  },
+  "LessonReplySmall.dc.html": {
+   "x": 2720,
+   "y": 2280,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · After the coach replies"
+  },
+  "LessonRetrySmall.dc.html": {
+   "x": 4080,
+   "y": 2280,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Trying another line"
+  },
+  "LessonHintSmall.dc.html": {
+   "x": 5440,
+   "y": 2280,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Hint"
+  },
+  "LessonSolutionSmall.dc.html": {
+   "x": 0,
+   "y": 3000,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Solution"
+  },
+  "LessonTalkSmall.dc.html": {
+   "x": 1360,
+   "y": 3000,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · The coach explains"
+  },
+  "LessonBlockSmall.dc.html": {
+   "x": 2720,
+   "y": 3000,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Block, no comments"
+  },
+  "LessonNoCoachSmall.dc.html": {
+   "x": 4080,
+   "y": 3000,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · No coach listening"
+  },
+  "LessonClosingSmall.dc.html": {
+   "x": 5440,
+   "y": 3000,
+   "w": 800,
+   "h": 600,
+   "title": "800×600 · Lesson done"
+  },
+  "Today.dc.html": {
+   "x": 0,
+   "y": 4160,
+   "w": 1280,
+   "h": 800,
+   "title": "Today · Next step"
+  },
+  "TodayUnfinished.dc.html": {
+   "x": 1360,
+   "y": 4160,
+   "w": 1280,
+   "h": 800,
+   "title": "Today · Unfinished lesson"
+  },
+  "TodayNoPlan.dc.html": {
+   "x": 2720,
+   "y": 4160,
+   "w": 1280,
+   "h": 800,
+   "title": "Today · Coach, no plan yet"
+  },
+  "TodayNoCoach.dc.html": {
+   "x": 4080,
+   "y": 4160,
+   "w": 1280,
+   "h": 800,
+   "title": "Today · No coach yet"
+  },
+  "TodaySmall.dc.html": {
+   "x": 5440,
+   "y": 4160,
+   "w": 800,
+   "h": 600,
+   "title": "Today · 800×600"
+  },
+  "Connect.dc.html": {
+   "x": 0,
+   "y": 5420,
+   "w": 1280,
+   "h": 800,
+   "title": "Connect · Claude Code, not connected"
+  },
+  "ConnectCodex.dc.html": {
+   "x": 1360,
+   "y": 5420,
+   "w": 1280,
+   "h": 800,
+   "title": "Connect · Codex, connected"
+  },
+  "Record.dc.html": {
+   "x": 2720,
+   "y": 5420,
+   "w": 1280,
+   "h": 800,
+   "title": "Records"
+  },
+  "RecordEdit.dc.html": {
+   "x": 4080,
+   "y": 5420,
+   "w": 1280,
+   "h": 800,
+   "title": "Records · Editing a fact"
+  },
+  "RecordDelete.dc.html": {
+   "x": 5440,
+   "y": 5420,
+   "w": 1280,
+   "h": 800,
+   "title": "Records · Delete everything"
+  },
+  "Board.dc.html": {
+   "x": 6800,
+   "y": 5420,
+   "w": 480,
+   "h": 480,
+   "title": "Component · Board"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "LessonWaiting.dc.html",
+  "LessonReply.dc.html",
+  "LessonRetry.dc.html",
+  "LessonHint.dc.html",
+  "LessonSolution.dc.html",
+  "LessonTalk.dc.html",
+  "LessonBlock.dc.html",
+  "LessonNoCoach.dc.html",
+  "LessonClosing.dc.html",
+  "LessonAnswerSmall.dc.html",
+  "LessonWaitingSmall.dc.html",
+  "LessonReplySmall.dc.html",
+  "LessonRetrySmall.dc.html",
+  "LessonHintSmall.dc.html",
+  "LessonSolutionSmall.dc.html",
+  "LessonTalkSmall.dc.html",
+  "LessonBlockSmall.dc.html",
+  "LessonNoCoachSmall.dc.html",
+  "LessonClosingSmall.dc.html",
+  "Today.dc.html",
+  "TodayUnfinished.dc.html",
+  "TodayNoPlan.dc.html",
+  "TodayNoCoach.dc.html",
+  "TodaySmall.dc.html",
+  "Connect.dc.html",
+  "ConnectCodex.dc.html",
+  "Record.dc.html",
+  "RecordEdit.dc.html",
+  "RecordDelete.dc.html",
+  "Board.dc.html"
+ ],
+ "notes": {
+  "ta": {
+   "x": 0,
+   "y": -260,
+   "text": "The lesson",
+   "kind": "title1",
+   "maxW": 4000
+  },
+  "tb": {
+   "x": 0,
+   "y": 2020,
+   "text": "The lesson at 800×600",
+   "kind": "title1",
+   "maxW": 4000
+  },
+  "tc": {
+   "x": 0,
+   "y": 3900,
+   "text": "Today",
+   "kind": "title1",
+   "maxW": 4000
+  },
+  "td": {
+   "x": 0,
+   "y": 5160,
+   "text": "Connect and records",
+   "kind": "title1",
+   "maxW": 4000
+  }
+ },
+ "designSystems": []
+}

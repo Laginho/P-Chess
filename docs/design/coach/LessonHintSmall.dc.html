@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>800×600 · Hint</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700;800&amp;display=swap">
+<style>
+body{margin:0}
+button,textarea{font-family:inherit}
+textarea::placeholder{color:#8a857c;opacity:1}
+</style>
+</helmet>
+<div style="width: 800px; height: 600px; box-sizing: border-box; background: #1f1e1c; color: #ece9e4; font-family: 'Noto Sans', system-ui, sans-serif; padding: 16px; display: flex; gap: 16px">
+<div style="width: 440px; flex: none; display: flex; flex-direction: column; gap: 14px">
+<dc-import name="Board" fen="r1bqkbnr/pppp1ppp/8/4p3/2BnP3/5N2/PPPP1PPP/RNBQK2R" size="440" marks="" last="" arrow="" hint-size="440px,440px"></dc-import>
+<section aria-label="Reply" style="background: #2b2a27; border: 1px solid #45423d; border-radius: 10px; padding: 18px; padding: 0; border: 0; background: transparent; display: flex; flex-direction: column; gap: 10px"><textarea id="reply" aria-label="Reply or ask" placeholder="Reply or ask" style="box-sizing: border-box; width: 100%; height: 44px; padding: 9px 12px; resize: none; background: #1f1e1c; color: #ece9e4; border: 1px solid #6b665e; border-radius: 8px; font-size: 16px; line-height: 1.45"></textarea><div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px"><button style="outline: 3px solid #ece9e4; outline-offset: 3px; box-sizing: border-box; min-height: 44px; padding: 0 18px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 8px; font-size: 16px; cursor: pointer; background: #363430; color: #ece9e4; border: 1px solid #45423d; font-weight: 700; ">Try another line</button><button disabled style="box-sizing: border-box; min-height: 44px; padding: 0 18px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 8px; font-size: 16px; cursor: pointer; background: #7fa650; color: #141412; border: 0; font-weight: 800; opacity: 0.45">Send</button></div></section>
+</div>
+<div style="flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<header style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; align-items: center; gap: 10px">
+<button aria-label="Leave the lesson" style="width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; background: #2b2a27; color: #ece9e4; border: 1px solid #45423d; border-radius: 8px; cursor: pointer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<h1 style="flex: 1 1 0; margin: 0; font-size: 17px; font-weight: 800">Step 3 of 7</h1><span style="display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #b9d68f"><span aria-hidden="true" style="width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; background: #7fa650"></span>Coach is here</span>
+</div>
+<div role="img" aria-label="Step 3 of 7" style="display: flex; gap: 4px"><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #7fa650"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #7fa650"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #ece9e4"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div><div style="flex: 1 1 0; height: 6px; border-radius: 3px; background: #45423d"></div></div>
+</header>
+<div role="log" aria-label="Conversation" style="flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 14px"><div style="display: flex; flex-direction: column; gap: 5px; max-width: 100%"><div style="font-size: 13px; font-weight: 700; color: #a8a49c">Coach</div><div style="font-size: 16px; line-height: 1.5">It is, nobody guards e5. That part is right. Now look for what stops being guarded once the knight leaves f3.</div></div>
+<div style="align-self: flex-end; max-width: 85%; padding: 11px 14px; background: #363430; border-radius: 12px; font-size: 16px; line-height: 1.45">I can't find it.</div>
+<div style="display: flex; flex-direction: column; gap: 5px; max-width: 100%"><div style="font-size: 13px; font-weight: 700; color: #a8a49c">Coach, a hint</div><div style="font-size: 16px; line-height: 1.5">Put the knight on e5 in your head. Which squares was it guarding from f3, and which of those would Black's queen like?</div></div></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":800,"height":600}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

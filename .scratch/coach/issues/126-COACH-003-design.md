@@ -41,3 +41,4 @@ Design A predates the spec and disagrees with it in four places. Settle each one
 - 2026-12-30 Blocked: needs Bruno in the session to choose the direction. When he approves the boards, set `Stage: done` and add the ledger line.
 - 2026-12-30 Written from the coach spec; approved by Bruno the same day.
 - 2026-12-30 First round shown to Bruno: three directions for the lesson, plus Today, Connect and the record page (https://claude.ai/artifact/DpiEaJQFDdkdgERacBjzAP, private). Waiting for Bruno's pick; the other states and 800x600 come after it.
+- 2026-12-30 Bruno picked B for answering and A after the coach replies, and approved Today, Connect and the record page. The other states and 800x600 are drawn in `docs/design/coach/`, and one critic round is recorded in its README. Waiting for Bruno's approval of the final boards.
