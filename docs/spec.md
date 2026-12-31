@@ -536,7 +536,7 @@ Tickets live in `.scratch/learning/issues/`.
 
 ## 17. Coach
 
-The player's own local AI agent becomes the coach, teaching through P-Chess (`docs/adr/0004-the-players-agent-is-the-coach.md`). The behaviour is specified in `.scratch/coach/spec.md`; the design is `docs/design/coach/`; the vocabulary is `CONTEXT.md`. Where that spec and this file disagree about the coach or the hidden course, that spec wins.
+The player's own local AI agent becomes the coach, teaching through P-Chess (`docs/adr/0004-the-players-agent-is-the-coach.md`). The behaviour is specified in `.scratch/coach/spec.md`; the design is `docs/design/coach/`; the vocabulary is `CONTEXT.md`. Where that spec and this file disagree about the coach or the hidden course, that spec wins, as amended by `.scratch/coach/open-questions.md`.
 
 | Content | Tickets |
 |---|---|

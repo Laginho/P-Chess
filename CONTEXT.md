@@ -40,17 +40,29 @@ _Avoid_: recommendation, note
 The short summary returned when an agent starts a session, so a coach with no prior context can pick up: the student in five lines, the current decision and its reasons, the last lesson's result, what happened since, and the next step.
 _Avoid_: prompt, handover note
 
+## Shared
+
+These terms are used by both the coach and the hidden course.
+
+**Rating**:
+The player's rapid rating on chess.com or Lichess, always shown on the chess.com scale (converted per ADR 0003).
+_Avoid_: Elo, strength
+
+**Position**:
+A setup answered by entering a line.
+_Avoid_: puzzle, exercise
+
+**Line**:
+The moves entered for a position, yours and the replies you expect. The course fixes its length before you commit; the coach allows up to 12 plies, ending on either side.
+_Avoid_: variation
+
 ## Course (hidden)
 
-The staged course below is off the screen while its code and saved progress stay (`docs/adr/0004-the-players-agent-is-the-coach.md`). These terms apply only to that code and its files, not to the coach.
+The staged course below leaves the screen in COACH-025; its code and saved progress stay (`docs/adr/0004-the-players-agent-is-the-coach.md`). These terms apply only to that code and its files, not to the coach.
 
 **Course**:
 Everything the hidden course teaches, split into stages by rating. You only see your own stage.
 _Avoid_: curriculum, programme
-
-**Rating**:
-In the hidden course, your rapid rating on chess.com or Lichess, as you state it in the rating sentence, always shown on the chess.com scale.
-_Avoid_: Elo, strength
 
 **Stage**:
 The slice of the hidden course for one rating band. Your rating picks it.
@@ -74,15 +86,7 @@ _Avoid_: recommended
 
 ## Solving (hidden course)
 
-These terms describe solving inside the hidden course. In the coach, an `answer` step has no fixed move count and is sent with a written sentence instead of being committed.
-
-**Position**:
-A setup you solve by entering a line, with the side you play and how many of your moves the line needs.
-_Avoid_: puzzle, exercise
-
-**Line**:
-The moves you enter for a position, yours and the opponent's, before you commit.
-_Avoid_: variation
+These terms describe solving inside the hidden course. In the coach, an `answer` step has no fixed move count (up to 12 plies, ending on either side) and is sent with a written sentence instead of being committed.
 
 **Commit**:
 Sending your line to be graded. Only the first commit of a position can count as first try.

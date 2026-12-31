@@ -6,7 +6,7 @@ This supersedes ADR 0001 in part:
 
 - the staged course as the product;
 - Home led by Continue (replaced by Today);
-- players with neither a chess.com nor a Lichess rating being out of scope (user story 7: they can start anyway, from positions at their level).
+- players with neither a chess.com nor a Lichess rating being out of scope (coach spec, user story 7: they can start anyway, from positions at their level).
 
 ## Consequences
 
@@ -14,4 +14,4 @@ This supersedes ADR 0001 in part:
 - There is no LLM call and no API key in the app.
 - The old course leaves the screen while its code and saved progress stay.
 - Play against Maia, History, review and repertoire stay.
-- Guided practice keeps the rule from ADR 0001 that the student attempts a line and writes their idea before seeing any answer.
+- Guided practice keeps ADR 0001's rule of attempting before seeing the answer, and adds one written sentence about the idea.
