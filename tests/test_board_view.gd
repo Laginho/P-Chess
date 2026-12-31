@@ -431,3 +431,277 @@ func test_best_move_arrow_is_drawn_only_when_set():
 		await RenderingServer.frame_post_draw
 		assert_eq(board.get_viewport().get_texture().get_image().get_pixel(225, 275), before)
 	board.free()
+
+
+# COACH-008: free-length line entry (0..12 plies, either side to stop, virtual position).
+func _new_entry_board(fen := ""):
+	var board = preload("res://ui/board_view.tscn").instantiate()
+	board.game = preload("res://core/game.gd").new() if fen.is_empty() else preload("res://core/game.gd").new(fen)
+	Engine.get_main_loop().root.add_child(board)
+	board.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	board.size = Vector2(800, 800)
+	return board
+
+
+func _entry_click(board, uci: String) -> void:
+	for square in [uci.substr(0, 2), uci.substr(2, 2)]:
+		var at: Vector2 = BoardView.square_position(square, 800, board.flipped) + Vector2(50, 50)
+		board._gui_input(_mouse(true, at))
+		board._gui_input(_mouse(false, at))
+
+
+func _entry_drag(board, uci: String) -> void:
+	var from: Vector2 = BoardView.square_position(uci.substr(0, 2), 800, board.flipped) + Vector2(50, 50)
+	var to: Vector2 = BoardView.square_position(uci.substr(2, 2), 800, board.flipped) + Vector2(50, 50)
+	board._gui_input(_mouse(true, from))
+	board._gui_input(_mouse(false, to))
+
+
+func test_free_entry_accepts_zero_one_two_and_twelve_plies_and_ignores_thirteenth():
+	var start_fen: String = preload("res://core/game.gd").START
+	var line := [
+		"e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6",
+		"b5a4", "g8f6", "e1g1", "f8e7", "f1e1", "b7b5",
+	]
+	var san := ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O", "Be7", "Re1", "b5"]
+	for length in [0, 1, 2, 12]:
+		var board = _new_entry_board()
+		assert_true(board.has_method("start_free_entry"), "board supports free-length line entry")
+		if not board.has_method("start_free_entry"):
+			board.free()
+			return
+		var changes := [0]
+		board.entry_changed.connect(func(): changes[0] += 1)
+		board.start_free_entry()
+		assert_eq(board.entry_limit, 12, "default free entry limit is 12 plies")
+		for i in length:
+			_entry_click(board, line[i])
+		assert_eq(board.entry_moves, PackedStringArray(line.slice(0, length)), "length %d moves" % length)
+		assert_eq(board.entry_san, PackedStringArray(san.slice(0, length)), "length %d san" % length)
+		assert_eq(board.game.board.to_fen(), start_fen, "displayed position stays unchanged at %d" % length)
+		assert_eq(changes[0], length, "entry_changed count matches added plies at %d" % length)
+		if length == 0:
+			assert_eq(board.entry_mark_count("e2"), 0)
+		elif length == 1:
+			assert_eq(board.entry_mark_count("e2"), 1)
+			assert_eq(board.entry_mark_count("e4"), 1)
+		elif length == 2:
+			assert_eq(board.entry_mark_count("e7"), 1)
+			assert_eq(board.entry_mark_count("e5"), 1)
+		elif length == 12:
+			assert_eq(board.entry_mark_count("b5"), 3, "b5 visited twice by bishop and once by pawn")
+			assert_eq(board.entry_mark_count("f1"), 2, "f1 visited by bishop and rook")
+			# Attempt a 13th legal move via input and directly via _commit.
+			_entry_click(board, "a4b3")
+			_entry_drag(board, "a4b3")
+			board._commit("a4b3", false)
+			assert_eq(board.entry_moves.size(), 12, "13th move is ignored")
+			assert_eq(board.entry_mark_count("a4"), 1, "13th move adds no mark on a4")
+			assert_eq(board.entry_mark_count("b3"), 0, "13th move adds no mark on b3")
+			assert_eq(changes[0], 12, "13th move emits no entry_changed")
+		board.free()
+
+
+func test_free_entry_with_explicit_zero_limit_ignores_moves_and_signals():
+	var board = _new_entry_board()
+	if not board.has_method("start_free_entry"):
+		assert_true(false, "board supports free-length line entry")
+		board.free()
+		return
+	var changes := [0]
+	board.entry_changed.connect(func(): changes[0] += 1)
+	board.start_free_entry(0)
+	_entry_click(board, "e2e4")
+	board._commit("e2e4", false)
+	assert_eq(board.entry_moves.size(), 0)
+	assert_eq(board.entry_mark_count("e2"), 0)
+	assert_eq(changes[0], 0)
+	board.free()
+
+
+func test_free_entry_starting_with_black_odd_and_even_drag_and_click():
+	var fen := "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+	for case in [
+		{"mode": "drag", "moves": ["e7e5"], "san": ["e5"]},
+		{"mode": "drag", "moves": ["e7e5", "g1f3"], "san": ["e5", "Nf3"]},
+		{"mode": "click", "moves": ["e7e5", "g1f3"], "san": ["e5", "Nf3"]},
+		{"mode": "click", "moves": ["e7e5", "g1f3", "b8c6"], "san": ["e5", "Nf3", "Nc6"]},
+	]:
+		var board = _new_entry_board(fen)
+		if not board.has_method("start_free_entry"):
+			assert_true(false, "board supports free-length line entry")
+			board.free()
+			return
+		var changes := [0]
+		board.entry_changed.connect(func(): changes[0] += 1)
+		board.start_free_entry()
+		for move in case.moves:
+			if case.mode == "drag":
+				_entry_drag(board, move)
+			else:
+				_entry_click(board, move)
+		assert_eq(board.entry_moves, PackedStringArray(case.moves))
+		assert_eq(board.entry_san, PackedStringArray(case.san))
+		assert_eq(changes[0], case.moves.size())
+		assert_eq(board.game.board.to_fen(), fen)
+		board.free()
+
+
+func test_free_entry_mid_line_promotion_and_moving_promoted_piece():
+	var fen := "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+	for auto in ["off", "on"]:
+		var board = _new_entry_board(fen)
+		if not board.has_method("start_free_entry"):
+			assert_true(false, "board supports free-length line entry")
+			board.free()
+			return
+		board.auto_queen = auto
+		var changes := [0]
+		board.entry_changed.connect(func(): changes[0] += 1)
+		board.start_free_entry()
+		_entry_drag(board, "a7a8")
+		var picker = board.get_node("PromotionPicker")
+		assert_eq(picker.visible, auto == "off", "picker visibility matches auto_queen=%s" % auto)
+		if auto == "off":
+			# Child 3 is knight ("qrbn").
+			picker.get_child(3).pressed.emit()
+		_entry_click(board, "h8g7")
+		# Move the promoted piece from a8 even though visually a8 is still empty.
+		var follow := "a8c7" if auto == "off" else "a8d8"
+		_entry_click(board, follow)
+		var promo := "a7a8n" if auto == "off" else "a7a8q"
+		var expected_san := PackedStringArray(["a8=N", "Kg7", "Nc7"] if auto == "off" else ["a8=Q", "Kg7", "Qd8"])
+		assert_eq(board.entry_moves, PackedStringArray([promo, "h8g7", follow]))
+		assert_eq(board.entry_san, expected_san)
+		assert_eq(board.entry_mark_count("a8"), 2, "promoted square marked on promotion and departure")
+		assert_eq(board.game.board.piece_at("a7"), "P", "displayed pawn stays on a7")
+		assert_eq(board.game.board.piece_at("a8"), "", "displayed a8 stays empty")
+		assert_eq(changes[0], 3)
+		board.free()
+
+
+func test_free_entry_mid_line_castling_and_en_passant():
+	var castle_fen := "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+	var castle_board = _new_entry_board(castle_fen)
+	if not castle_board.has_method("start_free_entry"):
+		assert_true(false, "board supports free-length line entry")
+		castle_board.free()
+		return
+	castle_board.start_free_entry()
+	for move in ["e1g1", "e8c8", "f1f3", "d8d6"]:
+		_entry_click(castle_board, move)
+	assert_eq(castle_board.entry_san, PackedStringArray(["O-O", "O-O-O", "Rf3", "Rd6"]))
+	assert_eq(castle_board.game.board.to_fen(), castle_fen)
+	castle_board.free()
+
+	var ep_fen := "4k3/3p4/8/4P3/8/8/8/4K3 w - - 0 1"
+	var ep_board = _new_entry_board(ep_fen)
+	ep_board.start_free_entry()
+	for move in ["e1f1", "d7d5", "e5d6", "e8f7"]:
+		_entry_click(ep_board, move)
+	assert_eq(ep_board.entry_san, PackedStringArray(["Kf1", "d5", "exd6", "Kf7"]))
+	assert_eq(ep_board._entry_position.piece_at("d5"), "", "captured en passant pawn removed in virtual position")
+	assert_eq(ep_board.game.board.piece_at("d7"), "p")
+	assert_eq(ep_board.game.board.piece_at("e5"), "P")
+	assert_eq(ep_board.game.board.piece_at("d6"), "")
+	ep_board.free()
+
+
+func test_free_entry_undo_and_clear_at_zero_one_two_and_twelve_plies():
+	var line := [
+		"e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6",
+		"b5a4", "g8f6", "e1g1", "f8e7", "f1e1", "b7b5",
+	]
+	for length in [0, 1, 2, 12]:
+		var board = _new_entry_board()
+		if not board.has_method("start_free_entry"):
+			assert_true(false, "board supports free-length line entry")
+			board.free()
+			return
+		var changes := [0]
+		board.entry_changed.connect(func(): changes[0] += 1)
+		board.start_free_entry()
+		for i in length:
+			_entry_click(board, line[i])
+		changes[0] = 0
+		if length == 0:
+			board.undo_entry()
+			assert_eq(changes[0], 0, "undo on empty emits nothing")
+			board.clear_entry()
+			assert_eq(changes[0], 0, "clear on empty emits nothing")
+		else:
+			board.undo_entry()
+			assert_eq(board.entry_moves.size(), length - 1)
+			assert_eq(changes[0], 1, "undo emits once at length %d" % length)
+			if length == 1:
+				assert_eq(board.entry_mark_count("e2"), 0)
+				assert_eq(board.entry_mark_count("e4"), 0)
+			elif length == 2:
+				assert_eq(board.entry_mark_count("e7"), 0)
+				assert_eq(board.entry_mark_count("e5"), 0)
+				assert_eq(board.entry_mark_count("e4"), 1)
+			elif length == 12:
+				assert_eq(board.entry_mark_count("b5"), 2, "undoing 12th move restores b5 mark")
+				assert_eq(board.entry_mark_count("b7"), 0)
+				# A new 12th move is now allowed again.
+				_entry_click(board, "d7d6")
+				assert_eq(board.entry_moves.size(), 12)
+				assert_eq(changes[0], 2)
+			var remaining: int = board.entry_moves.size()
+			var before_clear: int = changes[0]
+			board.clear_entry()
+			assert_eq(board.entry_moves.size(), 0)
+			assert_eq(board.entry_san.size(), 0)
+			assert_eq(board.entry_mark_count("e2"), 0)
+			assert_eq(board.entry_mark_count("e4"), 0)
+			assert_eq(changes[0] - before_clear, remaining, "clear emits for each removed ply at length %d" % length)
+			board.clear_entry()
+			assert_eq(changes[0] - before_clear, remaining, "clearing again emits nothing")
+		board.free()
+
+
+func test_free_entry_stops_at_checkmate_and_stalemate():
+	# Fool's Mate: checkmate in 4 plies.
+	var mate_board = _new_entry_board()
+	if not mate_board.has_method("start_free_entry"):
+		assert_true(false, "board supports free-length line entry")
+		mate_board.free()
+		return
+	var mate_changes := [0]
+	mate_board.entry_changed.connect(func(): mate_changes[0] += 1)
+	mate_board.start_free_entry()
+	for move in ["f2f3", "e7e5", "g2g4", "d8h4"]:
+		_entry_click(mate_board, move)
+	assert_eq(mate_board.entry_san, PackedStringArray(["f3", "e5", "g4", "Qh4#"]))
+	assert_true(mate_board._entry_position.in_check())
+	assert_true(mate_board._entry_position.legal_moves().is_empty())
+	assert_eq(mate_changes[0], 4)
+	# Clicking/dragging after checkmate must not pick up a piece or emit a signal.
+	_entry_click(mate_board, "e1e2")
+	assert_eq(mate_board._drag_from, "")
+	assert_eq(mate_board._selected, "")
+	_entry_drag(mate_board, "a2a3")
+	mate_board._commit("a2a3", false)
+	assert_eq(mate_board.entry_moves.size(), 4)
+	assert_eq(mate_changes[0], 4)
+	mate_board.free()
+
+	# Stalemate mid-line: Black g8h8 (only legal move), White f2f7 (stalemate).
+	var stale_board = _new_entry_board("6k1/8/6K1/8/8/8/5Q2/8 b - - 0 1")
+	var stale_changes := [0]
+	stale_board.entry_changed.connect(func(): stale_changes[0] += 1)
+	stale_board.start_free_entry()
+	for move in ["g8h8", "f2f7"]:
+		_entry_click(stale_board, move)
+	assert_eq(stale_board.entry_moves, PackedStringArray(["g8h8", "f2f7"]))
+	assert_true(not stale_board._entry_position.in_check())
+	assert_true(stale_board._entry_position.legal_moves().is_empty())
+	assert_eq(stale_changes[0], 2)
+	_entry_click(stale_board, "h8g8")
+	assert_eq(stale_board._drag_from, "")
+	assert_eq(stale_board._selected, "")
+	_entry_drag(stale_board, "h8g8")
+	stale_board._commit("h8g8", false)
+	assert_eq(stale_board.entry_moves.size(), 2)
+	assert_eq(stale_changes[0], 2)
+	stale_board.free()
