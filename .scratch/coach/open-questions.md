@@ -5,12 +5,12 @@ Found on 2026-12-30 while turning `spec.md` into tickets, against `origin/main` 
 ## Decisions for Bruno
 
 1. **Setup command.** The spec promises one command that also raises the call limit. `codex mcp add` takes the token only through an environment variable, and neither agent's `mcp add` help shows a time limit option. COACH-001 finds out what is possible. If one command isn't enough, is a second step acceptable? **Bruno, 2026-12-30: a second step is fine. He also wants the call limit raised, not worked around.**
-2. **Design A against the spec.** The approved Today design has an "Open on Lichess" button, a weekly opening against Maia, a "Talk it through" row and a side rail without Profile or Quit. Settled in COACH-003.
+2. **Design A against the spec.** The approved Today design has an "Open on Lichess" button, a weekly opening against Maia, a "Talk it through" row and a side rail without Profile or Quit. Settled in COACH-003 (`docs/design/coach/README.md`). **Bruno, 2026-12-30: approved.**
 3. **Where the rating lives.** Profile's rating sentence only feeds the course, which leaves the screen. Default: the coach's records own the rating, and the sentence leaves with the course. **Bruno, 2026-12-30: yes.**
 4. **Review's course marker.** The spec says Review stays as it is and also that the course leaves the screen, but Review links to the rook endgame unit. Default: the marker goes too (COACH-025). **Bruno, 2026-12-30: yes.**
 5. **Source texts for the guides.** Method, map and causes exist only on Bruno's PC. COACH-021 needs them and starts `blocked` until this is answered; COACH-014 already carries the little it needs. Copy them into this public repo, or hand them to that session directly? **Bruno, 2026-12-30: copy them. They are in `sources/`.**
 6. **Two open course tickets.** LEARN-011 and UI-039 improve screens that are about to be hidden. Recommended: close both as `wontfix`. The recommendation was wrong: both were already done in PR #47. **Bruno, 2026-12-30: merge #47 instead. Merged the same day.**
-7. **`poc/side-games`.** Its uncommitted changes to Home and main collide with COACH-013 and above all COACH-025, which starts `blocked` until this is answered. Finish, merge or drop it before then? **Bruno, 2026-12-30: wants to merge it now. It is PR #48, not merged yet.**
+7. **`poc/side-games`.** Its uncommitted changes to Home and main collide with COACH-013 and above all COACH-025, which starts `blocked` until this is answered. Finish, merge or drop it before then? **Bruno, 2026-12-30: wants to merge it now. Merged the same day as PR #48.**
 
 ## Gaps in the spec, filled with a default
 

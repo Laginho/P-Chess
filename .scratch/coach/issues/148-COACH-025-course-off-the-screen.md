@@ -1,6 +1,6 @@
 # COACH-025: Open on Today and take the course off the screen
-Stage: blocked
-Status: needs-info
+Stage: to-implement
+Status: ready-for-agent
 Blocked by: COACH-024
 Review: human
 Difficulty: normal
@@ -28,7 +28,7 @@ Three places outside Home also lead to the course: Review's "Practise in Rook en
 
 #### Notes
 
-- **Conflict:** `poc/side-games`, in the main checkout, has uncommitted changes to `ui/home.gd`, `ui/home.tscn`, `ui/main.gd` and `ui/searching.gd`, plus four new files. This is the ticket that collides most. Never touch that checkout.
+- Home's "Side games" entry stays.
 
 #### Verification
 
@@ -42,3 +42,4 @@ Three places outside Home also lead to the course: Review's "Practise in Rook en
 
 - 2026-12-30 Blocked: Bruno wants `poc/side-games` merged first. When it is in `main` and this branch has it, set `Stage: to-implement` and drop the conflict note here and in COACH-013. Home then also has the "Side games" entry, which stays.
 - 2026-12-30 Written from the coach spec; approved by Bruno the same day.
+- 2026-12-30 Unblocked: `poc/side-games` is in `main` (PR #48) and in this branch.

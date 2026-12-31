@@ -26,7 +26,7 @@ Spec file: `.scratch/coach/spec.md`. Spec §C12, §C13, user stories 19 to 23. O
 
 #### Notes
 
-- `ui/main.gd` has uncommitted work on `poc/side-games` in the main checkout. Keep this change small.
+- Keep the change to `ui/main.gd` small.
 
 #### Verification
 

@@ -26,7 +26,7 @@ Spec file: `.scratch/coach/spec.md`. Spec §C16, user stories 16 and 17. Complet
 
 #### Notes
 
-- **Conflict:** `poc/side-games`, in the main checkout, has uncommitted changes to `ui/home.gd`, `ui/home.tscn`, `ui/main.gd` and `ui/searching.gd`. Never touch that checkout. Today stays its own scene so that a later merge is small.
+- Today stays its own scene.
 
 #### Verification
 

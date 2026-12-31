@@ -28,7 +28,7 @@ Spec file: `.scratch/coach/spec.md`. Spec §C2, §C4. While P-Chess is open, a l
 
 #### Notes
 
-- `ui/main.gd` has uncommitted work on `poc/side-games` in the main checkout. Keep this change to a few lines and never touch that checkout.
+- Keep the change to `ui/main.gd` to a few lines.
 
 #### Verification
 

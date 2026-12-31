@@ -26,7 +26,7 @@ Spec file: `.scratch/coach/spec.md`. Spec §C2, §C16, user stories 1 to 3. The 
 
 #### Notes
 
-- **Conflict:** `poc/side-games`, in the main checkout, has uncommitted changes to `ui/home.gd`, `ui/home.tscn`, `ui/main.gd` and `ui/searching.gd`. Never touch that checkout. Keep the edits to Home and main to the one entry.
+- Keep the edits to Home and main to the one entry. Home's "Side games" entry stays.
 
 #### Verification
 
