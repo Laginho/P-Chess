@@ -533,3 +533,20 @@ P-Chess becomes a staged learning app (`docs/adr/0001-pivot-to-a-staged-learning
 | New Home and Continue, from-your-game marker | LEARN-009, REV-011 |
 
 Tickets live in `.scratch/learning/issues/`.
+
+## 17. Coach
+
+The player's own local AI agent becomes the coach, teaching through P-Chess (`docs/adr/0004-the-players-agent-is-the-coach.md`). The behaviour is specified in `.scratch/coach/spec.md`; the design is `docs/design/coach/`; the vocabulary is `CONTEXT.md`. Where that spec and this file disagree about the coach or the hidden course, that spec wins, as amended by `.scratch/coach/open-questions.md`.
+
+| Content | Tickets |
+|---|---|
+| Connection spike, ADR and glossary, screen design | COACH-001, COACH-002, COACH-003 |
+| Tool dispatcher, local HTTP/MCP server, records, line checker | COACH-004, COACH-005, COACH-006, COACH-007 |
+| Free-length line entry, lesson format and checks, lesson conversation, lesson screen, blocks and resume | COACH-008, COACH-009, COACH-010, COACH-011, COACH-012 |
+| Connect screen, agent instructions, pause to try one real lesson | COACH-013, COACH-014, COACH-015 |
+| Game import, two-speed scan and confirm, evidence with base rates | COACH-016, COACH-017, COACH-018 |
+| Position bank, positions by reference, method guides, full brief, decision and advance rules | COACH-019, COACH-020, COACH-021, COACH-022, COACH-023 |
+| Today screen, course taken off the screen, student's record page | COACH-024, COACH-025, COACH-026 |
+| Acceptance harness and acceptance runs | COACH-027, COACH-028 |
+
+Tickets live in `.scratch/coach/issues/`.
