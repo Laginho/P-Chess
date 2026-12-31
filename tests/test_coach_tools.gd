@@ -128,6 +128,7 @@ func test_exact_json_rpc_id_echo():
 		['{"jsonrpc":"2.0","id":-9007199254740993,"method":"ping"}', '"id":-9007199254740993,'],
 		['{"jsonrpc":"2.0","id":"req-1","method":"ping"}', '"id":"req-1",'],
 		['{"jsonrpc":"2.0","id":"a\\"b","method":"ping"}', '"id":"a\\"b",'],
+		['{"jsonrpc":"2.0","id":"a\\nb","method":"ping"}', '"id":"a\\nb",'],
 		['{"jsonrpc":"2.0","params":{"id":999},"id":42,"method":"ping"}', '"id":42,'],
 		['{"jsonrpc":"2.0","\\u0069d":"esc-key","method":"ping"}', '"id":"esc-key",'],
 		['{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}', '"id":1,'],
@@ -149,6 +150,8 @@ func test_json_rpc_parse_invalid_method_and_param_errors():
 		'{"jsonrpc":"2.0","id":1,"method":"ping"',
 		'{"jsonrpc":"2.0","method":"notifications/initialized"',
 		'{"jsonrpc":"2.0","id":"a\\q","method":"ping"}',
+		'{"jsonrpc":"2.0","id":"a\nb","method":"ping"}',
+		'{"jsonrpc":"2.0","id":"a\rb","method":"ping"}',
 		'[{"jsonrpc":"2.0","id":1}',
 	]
 	for raw in parse_cases:
@@ -177,6 +180,14 @@ func test_json_rpc_parse_invalid_method_and_param_errors():
 	for raw in invalid_cases:
 		var resp := _parse(_send_sync(d, raw))
 		assert_eq(int(resp.error.code), -32600, "expected -32600 for " + raw)
+
+	# Vertical tab / form feed before "id" must never be silently dropped as a notification.
+	for raw in ['{"jsonrpc":"2.0",\u000b"id":1,"method":"ping"}', '{"jsonrpc":"2.0",\u000c"id":1,"method":"ping"}']:
+		var text := _send_sync(d, raw)
+		assert_true(text != "", "request with unusual whitespace before id must not be dropped")
+		assert_true(text.contains('"id":null,'), "error must use id:null for " + raw)
+		var resp := _parse(text)
+		assert_true(int(resp.error.code) == -32600 or int(resp.error.code) == -32700, "expected -32600 or -32700, got %s" % str(resp.error.code))
 
 	# -32600 with valid raw id preserved
 	var bad_ver := _send_sync(d, '{"jsonrpc":"1.0","id":9007199254740993,"method":"ping"}')
@@ -265,6 +276,26 @@ func test_schema_validation_refusals_and_integer_coercion():
 	assert_eq(ok_resp.result.isError, false)
 	assert_eq(seen.get("limit"), 5)
 	assert_eq(seen.get("limit_type"), TYPE_INT, "JSON whole float must be coerced to TYPE_INT")
+
+	# Huge integer / float must not overflow int() before maximum check.
+	d.register_tool({
+		"name": "huge_int",
+		"description": "Checks safe integer bounds",
+		"inputSchema": {
+			"type": "object",
+			"properties": {
+				"n": {"type": "integer", "maximum": 10},
+				"unbounded": {"type": "integer"},
+			},
+		},
+		"handler": func(args, ctx): ctx.succeed({"ok": true, "args": args}),
+	})
+	var huge_max := _parse(_send_sync(d, '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"huge_int","arguments":{"n":1e300}}}'))
+	assert_eq(huge_max.result.isError, true, "1e300 must be rejected against maximum: 10")
+	assert_eq(_tool_payload(huge_max).get("argument", ""), "n")
+	var huge_unbounded := _parse(_send_sync(d, '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"huge_int","arguments":{"unbounded":1e300}}}'))
+	assert_eq(huge_unbounded.result.isError, true, "1e300 must be rejected as outside safe JSON integer range")
+	assert_eq(_tool_payload(huge_unbounded).get("argument", ""), "unbounded")
 
 
 func test_domain_refusal_preserves_details():
@@ -391,6 +422,28 @@ func test_wait_limit_default_45s_and_raised_100s_to_110s():
 	d.poll()
 	assert_true(h5.done, "raised dispatcher must clamp wait_seconds at 110 s")
 
+	# Huge wait_seconds must clamp as float seconds to cap_ms, never overflow to 1000 ms.
+	d.raised_wait_limit = false
+	assert_eq(d._compute_wait_ms({"wait_seconds": 10000000000000000}), 45000, "huge wait_seconds must clamp to 45000 ms")
+	assert_eq(d._compute_wait_ms({"wait_seconds": 1e300}), 45000, "huge float wait_seconds must clamp to 45000 ms")
+	d.raised_wait_limit = true
+	assert_eq(d._compute_wait_ms({"wait_seconds": 10000000000000000}), 110000, "huge wait_seconds on raised limit must clamp to 110000 ms")
+	d.register_tool({
+		"name": "wait_untyped",
+		"description": "Accepts untyped wait_seconds",
+		"inputSchema": {"type": "object", "properties": {}},
+		"handler": func(_args, _ctx): pass,
+	})
+	d.raised_wait_limit = false
+	clock.now = 0
+	var h6 = d.dispatch('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"wait_untyped","arguments":{"wait_seconds":10000000000000000}}}')
+	clock.now = 1000
+	d.poll()
+	assert_true(not h6.done, "huge wait_seconds must never overflow into a 1 s wait")
+	clock.now = 45000
+	d.poll()
+	assert_true(h6.done, "huge wait_seconds must time out at 45000 ms")
+
 
 func test_partial_result_and_no_repeated_work():
 	var clock := FakeClock.new()
@@ -485,6 +538,158 @@ func test_transient_refusal_not_cached():
 	assert_eq(attempts[0], 2, "transient refusal must not be cached")
 
 
+func test_joining_in_flight_item_runs_worker_once():
+	var clock := FakeClock.new()
+	var d = _new_dispatcher(clock)
+	var runs := {}
+	var callbacks := {}
+	d.register_tool({
+		"name": "join_batch",
+		"description": "Tests joining work still in flight",
+		"inputSchema": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"type": "string"}}}},
+		"handler": func(args, ctx):
+			ctx.run_items(
+				args.items,
+				func(item): return item,
+				func(item, finish_cb):
+					runs[item] = runs.get(item, 0) + 1
+					callbacks[item] = finish_cb,
+				{"list_key": "items"}
+			),
+	})
+
+	var req := '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"join_batch","arguments":{"items":["a","b","c","d"]}}}'
+	var h1 = d.dispatch(req)
+	callbacks["a"].call({"id": "a"})
+	callbacks["b"].call({"id": "b"})
+	assert_eq(runs.get("c", 0), 1, "c started in flight")
+
+	# Call 1 times out while c is still in flight.
+	clock.now = 45000
+	d.poll()
+	assert_true(h1.done)
+	assert_eq(_tool_payload(_parse(h1.response)).completed, 2)
+
+	# Call 2 arrives BEFORE c's callback runs — must join c in flight!
+	clock.now = 46000
+	var h2 = d.dispatch(req.replace('"id":1', '"id":2'))
+	assert_true(not h2.done)
+	assert_eq(runs.get("c", 0), 1, "call 2 must join in-flight c without re-running worker")
+
+	# Now c finishes once -> wakes call 2 and advances to d.
+	callbacks["c"].call({"id": "c"})
+	assert_eq(runs.get("c", 0), 1, "c must have run exactly once")
+	assert_eq(runs.get("d", 0), 1, "call 2 must proceed to d after joined c completes")
+	callbacks["d"].call({"id": "d"})
+	assert_true(h2.done)
+	var p2 := _tool_payload(_parse(h2.response))
+	assert_eq(p2.partial, false)
+	assert_eq(p2.completed, 4)
+	assert_eq(p2.pending, 0)
+	assert_eq(p2.items.size(), 4)
+
+
+func test_refuse_after_timeout_cancel_and_joined_caller():
+	# 1. Refuse after timeout releases _in_flight; next call re-runs and succeeds.
+	var clock := FakeClock.new()
+	var d = _new_dispatcher(clock)
+	var runs := [0]
+	var saved := []
+	d.register_tool({
+		"name": "fail_late",
+		"description": "Can refuse after timeout/cancel",
+		"inputSchema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "string"}}}},
+		"handler": func(args, ctx):
+			ctx.run_items(
+				args.items,
+				func(item): return item,
+				func(item, finish_cb):
+					runs[0] += 1
+					saved.append([ctx, item, finish_cb]),
+				{"list_key": "items"}
+			),
+	})
+
+	var req := '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fail_late","arguments":{"items":["x"]}}}'
+	var h1 = d.dispatch(req)
+	clock.now = 45000
+	d.poll()
+	assert_true(h1.done)
+	# Worker refuses after timeout.
+	saved[0][0].refuse("engine stopped")
+
+	clock.now = 46000
+	var h2 = d.dispatch(req.replace('"id":1', '"id":2'))
+	assert_eq(runs[0], 2, "next call after post-timeout refusal must re-run worker")
+	saved[1][2].call({"item": "x", "ok": true})
+	assert_true(h2.done)
+	assert_eq(_parse(h2.response).result.isError, false)
+
+	# 2. Refuse after handle.cancel() releases _in_flight; next call re-runs and succeeds.
+	var h3 = d.dispatch(req.replace('"id":1', '"id":3').replace('"x"', '"y"'))
+	h3.cancel()
+	saved[2][0].refuse("cancelled worker failed")
+
+	var h4 = d.dispatch(req.replace('"id":1', '"id":4').replace('"x"', '"y"'))
+	assert_eq(runs[0], 4, "next call after post-cancel refusal must re-run worker")
+	saved[3][2].call({"item": "y", "ok": true})
+	assert_true(h4.done)
+	assert_eq(_parse(h4.response).result.isError, false)
+
+	# 3. Second call that joined in-flight item receives refusal; third call re-runs fresh.
+	var h5 = d.dispatch(req.replace('"id":1', '"id":5').replace('"x"', '"z"'))
+	clock.now = 91000
+	d.poll()
+	assert_true(h5.done, "first call timed out while z is in flight")
+	clock.now = 92000
+	var h6 = d.dispatch(req.replace('"id":1', '"id":6').replace('"x"', '"z"'))
+	assert_true(not h6.done, "second call joined in-flight z")
+	assert_eq(runs[0], 5, "z must still have run only once")
+
+	saved[4][0].refuse("engine crashed")
+	assert_true(h6.done, "joined second call must fail cleanly instead of hanging")
+	var r6 := _parse(h6.response)
+	assert_eq(r6.result.isError, true)
+	assert_eq(_tool_payload(r6).reason, "engine crashed")
+
+	var h7 = d.dispatch(req.replace('"id":1', '"id":7').replace('"x"', '"z"'))
+	assert_eq(runs[0], 6, "third call must re-run z fresh after refusal")
+	saved[5][2].call({"item": "z", "ok": true})
+	assert_true(h7.done)
+	assert_eq(_parse(h7.response).result.isError, false)
+
+
+func test_oversized_batch_refused_up_front():
+	var d = _new_dispatcher()
+	var worker_runs := [0]
+	d.register_tool({
+		"name": "big_batch",
+		"description": "Batch capped at default list limit",
+		"inputSchema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "string"}}}},
+		"handler": func(args, ctx):
+			ctx.run_items(
+				args.items,
+				func(item): return item,
+				func(item, finish_cb):
+					worker_runs[0] += 1
+					finish_cb.call({"item": item}),
+				{"list_key": "lines"}
+			),
+	})
+	var many := []
+	for i in range(25):
+		many.append("i%d" % i)
+	var raw := JSON.stringify({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "big_batch", "arguments": {"items": many}}})
+	var resp := _parse(_send_sync(d, raw))
+	assert_eq(resp.result.isError, true)
+	var payload := _tool_payload(resp)
+	assert_eq(payload.get("argument", ""), "lines")
+	assert_eq(int(payload.get("received", 0)), 25)
+	assert_eq(int(payload.get("max_batch", 0)), 20)
+	assert_true(str(payload.get("reason", "")).contains("lines") and str(payload.get("reason", "")).contains("20"))
+	assert_eq(worker_runs[0], 0, "worker must not run for an oversized batch")
+
+
 func test_next_step_and_cut_list():
 	var d = _new_dispatcher()
 	d.register_tool({
@@ -531,14 +736,40 @@ func test_next_step_and_cut_list():
 	assert_eq(c2.next_step, "Handler wins")
 
 
+func test_default_list_limit_all_top_level_arrays_and_opt_out():
+	var d = _new_dispatcher()
+	d.register_tool({
+		"name": "multi_list",
+		"description": "Returns non-items arrays with opt-out",
+		"list_limits": {"moves": -1},
+		"inputSchema": {"type": "object", "properties": {}},
+		"handler": func(_args, ctx):
+			var moments := []
+			var moves := []
+			for i in range(25):
+				moments.append(i)
+				moves.append("m%d" % i)
+			ctx.succeed({"moments": moments, "moves": moves}),
+	})
+	var payload := _tool_payload(_parse(_send_sync(d, '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"multi_list","arguments":{}}}')))
+	assert_eq(payload.moments.size(), 20, "top-level array 'moments' must be cut by default_list_limit")
+	assert_eq(payload.moves.size(), 25, "list_limits: {'moves': -1} must opt 'moves' out of cutting")
+	assert_eq(payload.truncated, true)
+	assert_eq(int(payload.shown), 20)
+	assert_eq(int(payload.total), 25)
+	assert_true(str(payload.cut_notice).contains("moments") and str(payload.cut_notice).contains("20") and str(payload.cut_notice).contains("25"))
+
+
 func test_coach_node_defaults_and_injected_fakes():
 	var coach = Coach.new()
 	assert_true(coach.dispatcher != null)
 	assert_eq(coach.user_dir, "user://coach")
 	assert_true(coach.engine != null)
 	assert_true(not coach.engine.available, "Coach.new() must not spawn Stockfish")
-	assert_true(coach.network != null)
+	assert_true(coach.network == null, "network defaults to null until wired")
 	assert_true(coach.clock != null)
+	assert_eq(coach.clock.today_iso(), Time.get_date_string_from_system(false), "today_iso must use local date")
+	assert_true(coach.clock.now_iso().ends_with("Z"), "now_iso must stay UTC with Z")
 	var listed := _parse(_send_sync(coach.dispatcher, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'))
 	assert_eq(listed.result.tools, [], "COACH-004 registers no real tools yet")
 	coach.free()
@@ -569,3 +800,19 @@ func test_coach_node_defaults_and_injected_fakes():
 	injected.poll()
 	assert_true(h.done, "coach.poll() must drive dispatcher.poll() using fake clock")
 	injected.free()
+
+
+func test_freeing_coach_with_open_async_call_does_not_leak_dispatcher():
+	var coach = Coach.new({"engine": FakeEngine.new(), "clock": FakeClock.new()})
+	coach.dispatcher.register_tool({
+		"name": "open_call",
+		"description": "Stays pending",
+		"inputSchema": {"type": "object", "properties": {}},
+		"handler": func(_args, _ctx): pass,
+	})
+	var handle = coach.dispatch('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"open_call","arguments":{}}}')
+	assert_true(not handle.done)
+	var weak: WeakRef = weakref(coach.dispatcher)
+	coach.free()
+	assert_true(weak.get_ref() == null, "freeing Coach with an open async call must release Dispatcher")
+	assert_true(handle.done, "handle must be cancelled when Coach is freed")

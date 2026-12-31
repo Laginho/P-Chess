@@ -19,33 +19,10 @@ class SystemClock extends RefCounted:
 		return int(Time.get_unix_time_from_system())
 
 	func today_iso() -> String:
-		return Time.get_date_string_from_system(true)
+		return Time.get_date_string_from_system(false)
 
 	func now_iso() -> String:
 		return Time.get_datetime_string_from_system(true, false) + "Z"
-
-
-class CallableClock extends RefCounted:
-	var _msec_fn: Callable
-
-	func _init(msec_fn: Callable) -> void:
-		_msec_fn = msec_fn
-
-	func now_msec() -> int:
-		return int(_msec_fn.call())
-
-	func now_unix() -> int:
-		return int(Time.get_unix_time_from_system())
-
-	func today_iso() -> String:
-		return Time.get_date_string_from_system(true)
-
-	func now_iso() -> String:
-		return Time.get_datetime_string_from_system(true, false) + "Z"
-
-
-class DefaultNetwork extends RefCounted:
-	pass
 
 
 var user_dir: String = DEFAULT_USER_DIR
@@ -65,9 +42,9 @@ func _init(deps: Dictionary = {}) -> void:
 	else:
 		engine = UCI.new(DEFAULT_ENGINE_PATH, DEFAULT_ENGINE_NAME)
 		_owns_engine = true
-	network = deps["network"] if (deps.has("network") and deps["network"] != null) else DefaultNetwork.new()
+	network = deps.get("network", null)
 	if deps.has("clock") and deps["clock"] != null:
-		clock = CallableClock.new(deps["clock"]) if deps["clock"] is Callable else deps["clock"]
+		clock = deps["clock"]
 	else:
 		clock = SystemClock.new()
 
@@ -91,8 +68,11 @@ func _process(_delta: float) -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_PREDELETE and _owns_engine and is_instance_valid(engine) and engine is Node and engine.get_parent() == null:
-		engine.free()
+	if what == NOTIFICATION_PREDELETE:
+		if dispatcher != null:
+			dispatcher.cancel_all()
+		if _owns_engine and is_instance_valid(engine) and engine is Node and engine.get_parent() == null:
+			engine.free()
 
 
 func poll() -> void:

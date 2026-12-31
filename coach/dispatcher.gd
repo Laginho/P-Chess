@@ -12,6 +12,7 @@ const RAISED_WAIT_SECONDS := 100
 const MAX_WAIT_SECONDS := 110
 const DEFAULT_LIST_LIMIT := 20
 const MAX_CACHE_ENTRIES_PER_TOOL := 512
+const MAX_SAFE_JSON_INT := 9007199254740991.0
 const DEFAULT_INSTRUCTIONS := "You are P-Chess Coach. Start every session by calling start_session, and verify every chess claim with check_line before stating it."
 
 const ERR_PARSE := -32700
@@ -126,16 +127,15 @@ class BatchRunner extends RefCounted:
 			if cached["hit"]:
 				_done.append(cached["value"])
 				_index += 1
-				ctx.set_progress(_done, total - _index, _list_key, _extra)
 				_needs_pump = true
 				continue
 			if ctx.now_msec() >= ctx.deadline_ms:
+				var partial_data := snapshot()
 				_cleanup()
-				ctx._resolve_partial(_done, total - _index, _list_key, _extra)
+				ctx.succeed(partial_data)
 				break
 			if dispatcher._has_in_flight(_tool_name, key):
 				_waiting = true
-				ctx.set_progress(_done, total - _index, _list_key, _extra)
 				dispatcher._add_in_flight_waiter(_tool_name, key, _on_shared_result)
 				break
 			dispatcher._start_in_flight(_tool_name, key)
@@ -143,7 +143,6 @@ class BatchRunner extends RefCounted:
 			var settled := [false]
 			ctx._in_flight_key = key
 			ctx._in_flight_settled = settled
-			ctx.set_progress(_done, total - _index, _list_key, _extra)
 			var runner_ref: WeakRef = weakref(self)
 			var dispatcher_ref := _dispatcher_ref
 			var ctx_ref := _ctx_ref
@@ -184,7 +183,6 @@ class BatchRunner extends RefCounted:
 			return
 		_done.append(result)
 		_index += 1
-		ctx.set_progress(_done, _items.size() - _index, _list_key, _extra)
 		pump()
 
 	func _on_item_finished(result) -> void:
@@ -195,12 +193,25 @@ class BatchRunner extends RefCounted:
 		_waiting = false
 		_done.append(result)
 		_index += 1
-		ctx.set_progress(_done, _items.size() - _index, _list_key, _extra)
 		pump()
+
+	func snapshot() -> Dictionary:
+		var data: Dictionary = _extra.duplicate(true)
+		var remaining: int = _items.size() - _index
+		data["partial"] = true
+		data[_list_key] = _done.duplicate(true)
+		data["completed"] = _done.size()
+		data["pending"] = remaining
+		if not data.has("next_step") or not (data["next_step"] is String and str(data["next_step"]).strip_edges() != ""):
+			data["next_step"] = "Partial result: %d item(s) still pending. Call %s again to get the remaining results." % [remaining, _tool_name]
+		return data
 
 	func _cleanup() -> void:
 		_worker_fn = Callable()
 		_key_fn = Callable()
+		_items = []
+		_done = []
+		_extra = {}
 
 
 class ToolContext extends RefCounted:
@@ -208,7 +219,7 @@ class ToolContext extends RefCounted:
 	var wait_ms: int = 0
 	var deadline_ms: int = 0
 
-	var _dispatcher
+	var _dispatcher_ref: WeakRef
 	var _spec: Dictionary = {}
 	var _raw_id: String = "null"
 	var _handle: CallHandle
@@ -223,7 +234,7 @@ class ToolContext extends RefCounted:
 	var _active_runner = null
 
 	func _init(dispatcher, spec: Dictionary, raw_id: String, handle: CallHandle, effective_wait_ms: int, start_ms: int) -> void:
-		_dispatcher = dispatcher
+		_dispatcher_ref = weakref(dispatcher)
 		_spec = spec
 		tool_name = str(spec.get("name", ""))
 		_raw_id = raw_id
@@ -232,7 +243,8 @@ class ToolContext extends RefCounted:
 		deadline_ms = start_ms + effective_wait_ms
 
 	func now_msec() -> int:
-		return _dispatcher.now_msec() if _dispatcher != null else Time.get_ticks_msec()
+		var dispatcher = _dispatcher_ref.get_ref() if _dispatcher_ref != null else null
+		return dispatcher.now_msec() if dispatcher != null else Time.get_ticks_msec()
 
 	func time_remaining_ms() -> int:
 		return maxi(0, deadline_ms - now_msec())
@@ -252,42 +264,62 @@ class ToolContext extends RefCounted:
 	func succeed(data: Dictionary) -> void:
 		if is_done():
 			return
-		var dispatcher = _dispatcher
+		var dispatcher = _dispatcher_ref.get_ref() if _dispatcher_ref != null else null
 		var handle := _handle
 		var raw_id := _raw_id
 		var spec := _spec
-		_finish_internal()
+		_cleanup()
 		if dispatcher != null:
 			var result: Dictionary = dispatcher._finalize_success(spec, data)
 			var text: String = dispatcher._format_result(raw_id, result)
 			dispatcher._remove_pending(self)
-			handle._complete(text)
+			if handle != null:
+				handle._complete(text)
 
 	func refuse(reason: String, details: Dictionary = {}) -> void:
-		# Clean up any active in-flight item even if this context already timed out,
-		# so retries never hang on an abandoned in-flight entry.
-		if _dispatcher != null and _in_flight_key != "" and not _in_flight_settled[0]:
+		var dispatcher = _dispatcher_ref.get_ref() if _dispatcher_ref != null else null
+		# Clean up any active in-flight item even if this context already timed out or was cancelled,
+		# so retries and joined callers never hang on an abandoned in-flight entry.
+		if _in_flight_key != "" and not _in_flight_settled[0]:
 			_in_flight_settled[0] = true
 			var key := _in_flight_key
 			_in_flight_key = ""
-			_dispatcher._fail_in_flight(tool_name, key, reason, details)
+			if dispatcher != null:
+				dispatcher._fail_in_flight(tool_name, key, reason, details)
 		if is_done():
 			return
-		var dispatcher = _dispatcher
 		var handle := _handle
 		var raw_id := _raw_id
-		_finish_internal()
+		_cleanup()
 		if dispatcher != null:
 			var refusal: Dictionary = dispatcher._build_refusal(reason, details)
 			var result: Dictionary = dispatcher._finalize_tool_error(refusal)
 			var text: String = dispatcher._format_result(raw_id, result)
 			dispatcher._remove_pending(self)
-			handle._complete(text)
+			if handle != null:
+				handle._complete(text)
 
+	# Async workers must always invoke either finish_cb or ctx.refuse(...), even when
+	# ctx.is_done() is true (after timeout or cancel), so _in_flight entries are released.
 	func run_items(items: Array, key_fn: Callable, worker_fn: Callable, options: Dictionary = {}) -> void:
-		if is_done() or _dispatcher == null:
+		var dispatcher = _dispatcher_ref.get_ref() if _dispatcher_ref != null else null
+		if is_done() or dispatcher == null:
 			return
-		var runner := BatchRunner.new(self, _dispatcher, items, key_fn, worker_fn, options)
+		var list_key: String = str(options.get("list_key", "items"))
+		var effective_limit: int = dispatcher._effective_list_limit(_spec, list_key)
+		var max_batch: int = mini(effective_limit, MAX_CACHE_ENTRIES_PER_TOOL) if effective_limit > 0 else MAX_CACHE_ENTRIES_PER_TOOL
+		if items.size() > max_batch:
+			refuse(
+				"Too many items for '%s': received %d, max batch size is %d. Split into smaller calls." % [list_key, items.size(), max_batch],
+				{
+					"argument": list_key,
+					"field": list_key,
+					"received": items.size(),
+					"max_batch": max_batch,
+				}
+			)
+			return
+		var runner := BatchRunner.new(self, dispatcher, items, key_fn, worker_fn, options)
 		_active_runner = runner
 		runner.pump()
 
@@ -299,7 +331,10 @@ class ToolContext extends RefCounted:
 		if cb.is_valid():
 			cb.call()
 		if not is_done():
-			_resolve_partial(_progress_items, _progress_pending, _progress_list_key, _progress_extra)
+			if _active_runner != null:
+				succeed(_active_runner.snapshot())
+			else:
+				_resolve_partial(_progress_items, _progress_pending, _progress_list_key, _progress_extra)
 
 	func _resolve_partial(done_items: Array, remaining: int, list_key: String, extra: Dictionary) -> void:
 		if is_done():
@@ -313,19 +348,10 @@ class ToolContext extends RefCounted:
 			data["next_step"] = "Partial result: %d item(s) still pending. Call %s again to get the remaining results." % [remaining, tool_name]
 		succeed(data)
 
-	func _mark_cancelled() -> void:
+	func _cleanup() -> void:
 		_done = true
+		_spec = {}
 		_timeout_cb = Callable()
-		_dispatcher = null
-		_handle = null
-		if _active_runner != null:
-			_active_runner._cleanup()
-			_active_runner = null
-
-	func _finish_internal() -> void:
-		_done = true
-		_timeout_cb = Callable()
-		_dispatcher = null
 		_handle = null
 		if _active_runner != null:
 			_active_runner._cleanup()
@@ -340,9 +366,6 @@ func _init(clock = null) -> void:
 	elif clock is Object and clock.has_method("now_msec"):
 		_clock_ref = clock
 		_clock_fn = Callable(clock, "now_msec")
-	elif clock is Dictionary and clock.has("now_msec") and clock["now_msec"] is Callable:
-		_clock_ref = clock
-		_clock_fn = clock["now_msec"]
 	else:
 		_clock_fn = Time.get_ticks_msec
 
@@ -355,7 +378,18 @@ func register_tool(spec: Dictionary) -> void:
 	var name: String = str(spec.get("name", ""))
 	if name == "":
 		return
-	_tools[name] = spec.duplicate(false)
+	var stored: Dictionary = spec.duplicate(false)
+	var limits: Dictionary = {}
+	if spec.has("list_limits") and spec["list_limits"] is Dictionary:
+		limits = spec["list_limits"].duplicate(false)
+	if spec.has("list_limit"):
+		var legacy_field: String = str(spec.get("list_field", "items"))
+		if not limits.has(legacy_field):
+			var raw_limit = spec["list_limit"]
+			if typeof(raw_limit) == TYPE_INT or (typeof(raw_limit) == TYPE_FLOAT and is_finite(raw_limit)):
+				limits[legacy_field] = int(raw_limit)
+	stored["list_limits"] = limits
+	_tools[name] = stored
 
 
 func has_tool(name: String) -> bool:
@@ -367,6 +401,17 @@ func clear_cache(tool_name: String = "") -> void:
 		_item_cache.clear()
 	else:
 		_item_cache.erase(tool_name)
+
+
+func cancel_all() -> void:
+	var to_cancel := _pending.duplicate()
+	_pending.clear()
+	_in_flight.clear()
+	for ctx in to_cancel:
+		var handle = ctx._handle
+		ctx._cleanup()
+		if handle != null:
+			handle.cancel()
 
 
 func has_active_wait() -> bool:
@@ -420,9 +465,11 @@ static func extract_raw_id(raw_json: String) -> Dictionary:
 			break
 		var val_raw := raw_json.substr(pos, val_end - pos)
 		if typeof(decoded_key) == TYPE_STRING and decoded_key == "id":
+			if val_raw.length() >= 2 and val_raw.begins_with("\"") and val_raw.ends_with("\"") and _has_unescaped_control_char(val_raw):
+				return {"found": true, "raw": "", "valid": false, "code": ERR_PARSE, "error": "Parse error"}
 			if _is_valid_raw_id_token(val_raw):
-				return {"found": true, "raw": val_raw, "valid": true, "error": ""}
-			return {"found": true, "raw": val_raw, "valid": false, "error": "id must be a JSON string, number, or null"}
+				return {"found": true, "raw": val_raw, "valid": true, "code": 0, "error": ""}
+			return {"found": true, "raw": val_raw, "valid": false, "code": ERR_INVALID_REQUEST, "error": "id must be a JSON string, number, or null"}
 		pos = _skip_ws(raw_json, val_end)
 		if pos >= n:
 			break
@@ -446,7 +493,10 @@ func dispatch(raw_json: String, on_done: Callable = Callable()) -> CallHandle:
 	var msg: Dictionary = parser.data
 	var id_info := extract_raw_id(raw_json)
 	if id_info["found"] and not id_info["valid"]:
-		return _immediate(on_done, _format_error("null", ERR_INVALID_REQUEST, str(id_info["error"])))
+		var err_code: int = int(id_info.get("code", ERR_INVALID_REQUEST))
+		return _immediate(on_done, _format_error("null", err_code, str(id_info["error"])))
+	if not id_info["found"] and msg.has("id"):
+		return _immediate(on_done, _format_error("null", ERR_INVALID_REQUEST, "Invalid Request"))
 
 	var raw_id: String = str(id_info["raw"]) if id_info["found"] else "null"
 	var jsonrpc_val = msg.get("jsonrpc")
@@ -530,14 +580,18 @@ func dispatch(raw_json: String, on_done: Callable = Callable()) -> CallHandle:
 		var args: Dictionary = check["value"] if check["value"] is Dictionary else {}
 		var wait_ms := _compute_wait_ms(args)
 		var is_wait := bool(spec.get("is_wait", false))
-		var ctx_ref: Array = [null]
+		var ctx_holder: Array = [null]
+		var dispatcher_ref: WeakRef = weakref(self)
 		var handle := CallHandle.new(is_wait, on_done, func() -> void:
-			if ctx_ref[0] != null:
-				ctx_ref[0]._mark_cancelled()
-				_remove_pending(ctx_ref[0])
+			var live_ctx = ctx_holder[0].get_ref() if ctx_holder[0] != null else null
+			if live_ctx != null:
+				live_ctx._cleanup()
+				var live_d = dispatcher_ref.get_ref()
+				if live_d != null:
+					live_d._remove_pending(live_ctx)
 		)
 		var ctx := ToolContext.new(self, spec, raw_id, handle, wait_ms, now_msec())
-		ctx_ref[0] = ctx
+		ctx_holder[0] = weakref(ctx)
 		_pending.append(ctx)
 		var handler: Callable = spec.get("handler", Callable())
 		if handler.is_valid():
@@ -560,11 +614,12 @@ func _compute_wait_ms(args: Dictionary) -> int:
 	var cap_ms := default_wait_ms if default_wait_ms > 0 else (MAX_WAIT_SECONDS * 1000 if raised_wait_limit else DEFAULT_WAIT_SECONDS * 1000)
 	if args.has("wait_seconds"):
 		var ws = args["wait_seconds"]
-		if typeof(ws) == TYPE_INT or (typeof(ws) == TYPE_FLOAT and is_finite(ws) and ws == floor(ws)):
-			var ws_int := int(ws)
-			if ws_int > 0:
-				var min_ms := mini(1000, cap_ms)
-				return clampi(ws_int * 1000, min_ms, cap_ms)
+		if typeof(ws) == TYPE_INT or _is_whole_float(ws):
+			var ws_f := float(ws)
+			if ws_f > 0.0:
+				var max_s := float(cap_ms) / 1000.0
+				var min_s := minf(1.0, max_s)
+				return int(round(clampf(ws_f, min_s, max_s) * 1000.0))
 	return default_ms
 
 
@@ -585,30 +640,32 @@ func _build_refusal(reason: String, details: Dictionary) -> Dictionary:
 	return out
 
 
-func _finalize_success(spec: Dictionary, data: Dictionary) -> Dictionary:
-	var final_data: Dictionary = data.duplicate(true)
-	var limits: Dictionary = {}
-	if spec.has("list_limits") and spec["list_limits"] is Dictionary and not spec["list_limits"].is_empty():
-		limits = spec["list_limits"]
-	else:
-		var raw_limit = spec.get("list_limit", default_list_limit)
-		var limit_val := int(raw_limit) if (typeof(raw_limit) == TYPE_INT or typeof(raw_limit) == TYPE_FLOAT) else default_list_limit
-		if limit_val > 0:
-			var field: String = str(spec.get("list_field", "items"))
-			limits[field] = limit_val
+func _effective_list_limit(spec: Dictionary, field: String) -> int:
+	var limits: Dictionary = spec.get("list_limits", {}) if spec.get("list_limits") is Dictionary else {}
+	if limits.has(field):
+		var raw = limits[field]
+		if typeof(raw) == TYPE_INT or (typeof(raw) == TYPE_FLOAT and is_finite(raw)):
+			return int(raw)
+		return 0
+	return default_list_limit
 
+
+func _apply_list_limits(spec: Dictionary, final_data: Dictionary) -> void:
 	var truncated_fields: Dictionary = {}
 	var notices: Array[String] = []
-	for field in limits:
-		var limit_raw = limits[field]
-		var limit := int(limit_raw) if (typeof(limit_raw) == TYPE_INT or typeof(limit_raw) == TYPE_FLOAT) else 0
-		if limit > 0 and final_data.has(field) and final_data[field] is Array:
-			var arr: Array = final_data[field]
-			if arr.size() > limit:
-				var original_size := arr.size()
-				final_data[field] = arr.slice(0, limit)
-				truncated_fields[field] = {"shown": limit, "total": original_size}
-				notices.append("List '%s' was cut to %d of %d items." % [field, limit, original_size])
+	for key in final_data:
+		var field: String = str(key)
+		if not (final_data[key] is Array):
+			continue
+		var limit: int = _effective_list_limit(spec, field)
+		if limit <= 0:
+			continue
+		var arr: Array = final_data[key]
+		if arr.size() > limit:
+			var original_size := arr.size()
+			final_data[key] = arr.slice(0, limit)
+			truncated_fields[field] = {"shown": limit, "total": original_size}
+			notices.append("List '%s' was cut to %d of %d items." % [field, limit, original_size])
 
 	if not truncated_fields.is_empty():
 		final_data["truncated"] = true
@@ -619,6 +676,11 @@ func _finalize_success(spec: Dictionary, data: Dictionary) -> Dictionary:
 			final_data["shown"] = info["shown"]
 			final_data["total"] = info["total"]
 		final_data["cut_notice"] = " ".join(notices)
+
+
+func _finalize_success(spec: Dictionary, data: Dictionary) -> Dictionary:
+	var final_data: Dictionary = data.duplicate(true)
+	_apply_list_limits(spec, final_data)
 
 	var ns = final_data.get("next_step", "")
 	if not (ns is String and str(ns).strip_edges() != ""):
@@ -767,11 +829,25 @@ static func _scan_value(text: String, start: int) -> int:
 	return i if i > start else -1
 
 
+static func _has_unescaped_control_char(token: String) -> bool:
+	var n := token.length()
+	var i := 1
+	while i < n - 1:
+		var ch := token[i]
+		if ch == "\\":
+			i += 2
+			continue
+		if ch.unicode_at(0) < 32:
+			return true
+		i += 1
+	return false
+
+
 static func _is_valid_raw_id_token(token: String) -> bool:
 	if token == "null":
 		return true
 	if token.length() >= 2 and token.begins_with("\"") and token.ends_with("\""):
-		return true
+		return not _has_unescaped_control_char(token)
 	var pattern := RegEx.create_from_string("^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
 	var found := pattern.search(token)
 	return found != null and found.get_start() == 0 and found.get_end() == token.length()
@@ -864,9 +940,21 @@ static func _validate_schema(value, schema: Dictionary, path: String) -> Diction
 		if not enum_ok:
 			return {"ok": false, "argument": path, "reason": "value is not one of the allowed options"}
 
+	if typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT:
+		var num := float(value)
+		if schema.has("minimum") and num < float(schema["minimum"]):
+			return {"ok": false, "argument": path, "reason": "must be >= %s" % str(schema["minimum"])}
+		if schema.has("maximum") and num > float(schema["maximum"]):
+			return {"ok": false, "argument": path, "reason": "must be <= %s" % str(schema["maximum"])}
+
 	var sanitized = value
-	if matched_type == "integer" and typeof(value) == TYPE_FLOAT:
-		sanitized = int(value)
+	if matched_type == "integer":
+		if typeof(value) == TYPE_FLOAT:
+			if not is_finite(value) or value != floor(value) or absf(value) > MAX_SAFE_JSON_INT:
+				return {"ok": false, "argument": path, "reason": "must be an integer within safe JSON range"}
+			sanitized = int(value)
+		elif typeof(value) == TYPE_INT and (value < -9007199254740991 or value > 9007199254740991):
+			return {"ok": false, "argument": path, "reason": "must be an integer within safe JSON range"}
 
 	if typeof(sanitized) == TYPE_STRING:
 		var s: String = sanitized
@@ -874,13 +962,6 @@ static func _validate_schema(value, schema: Dictionary, path: String) -> Diction
 			return {"ok": false, "argument": path, "reason": "must be at least %d character(s)" % int(schema["minLength"])}
 		if schema.has("maxLength") and s.length() > int(schema["maxLength"]):
 			return {"ok": false, "argument": path, "reason": "must be at most %d character(s)" % int(schema["maxLength"])}
-
-	if typeof(sanitized) == TYPE_INT or typeof(sanitized) == TYPE_FLOAT:
-		var num := float(sanitized)
-		if schema.has("minimum") and num < float(schema["minimum"]):
-			return {"ok": false, "argument": path, "reason": "must be >= %s" % str(schema["minimum"])}
-		if schema.has("maximum") and num > float(schema["maximum"]):
-			return {"ok": false, "argument": path, "reason": "must be <= %s" % str(schema["maximum"])}
 
 	if sanitized is Array:
 		var arr: Array = sanitized
