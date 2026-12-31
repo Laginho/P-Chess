@@ -512,7 +512,7 @@ func test_next_step_and_cut_list():
 
 	# Over limit -> cut + notice + fallback next_step.
 	var cut := _tool_payload(_parse(_send_sync(d, '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tool","arguments":{"n":5}}}')))
-	assert_eq(cut.items, [0, 1, 2])
+	assert_eq(cut.items.map(func(x): return int(x)), [0, 1, 2])
 	assert_eq(cut.truncated, true)
 	assert_eq(cut.shown, 3)
 	assert_eq(cut.total, 5)
@@ -521,7 +521,7 @@ func test_next_step_and_cut_list():
 
 	# At limit -> untouched.
 	var exact := _tool_payload(_parse(_send_sync(d, '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tool","arguments":{"n":3}}}')))
-	assert_eq(exact.items, [0, 1, 2])
+	assert_eq(exact.items.map(func(x): return int(x)), [0, 1, 2])
 	assert_true(not exact.get("truncated", false), "list at limit must not be marked truncated")
 
 	# Custom next_step vs spec default.
