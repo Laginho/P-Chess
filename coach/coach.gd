@@ -4,6 +4,7 @@ extends Node
 # This is the single place where real coach tools are registered.
 
 const Dispatcher = preload("res://coach/dispatcher.gd")
+const LineChecker = preload("res://coach/line_checker.gd")
 const UCI = preload("res://engine/uci.gd")
 
 const DEFAULT_USER_DIR := "user://coach"
@@ -30,8 +31,14 @@ var engine
 var network
 var clock
 var dispatcher
+var game_running: bool = false
+var line_checker
 
 var _owns_engine: bool = false
+
+
+func set_game_running(running: bool) -> void:
+	game_running = running
 
 
 func _init(deps: Dictionary = {}) -> void:
@@ -49,6 +56,11 @@ func _init(deps: Dictionary = {}) -> void:
 		clock = SystemClock.new()
 
 	dispatcher = Dispatcher.new(clock)
+	var self_ref: WeakRef = weakref(self)
+	line_checker = LineChecker.new(engine, func() -> bool:
+		var live = self_ref.get_ref()
+		return bool(live.game_running) if live != null else false
+	)
 	if deps.has("raised_wait_limit"):
 		dispatcher.raised_wait_limit = bool(deps["raised_wait_limit"])
 	if deps.has("default_wait_ms"):
@@ -69,6 +81,8 @@ func _process(_delta: float) -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
+		if line_checker != null:
+			line_checker.cancel()
 		if dispatcher != null:
 			dispatcher.cancel_all()
 		if _owns_engine and is_instance_valid(engine) and engine is Node and engine.get_parent() == null:
@@ -76,6 +90,8 @@ func _notification(what: int) -> void:
 
 
 func poll() -> void:
+	if line_checker != null:
+		line_checker.poll()
 	dispatcher.poll()
 
 
@@ -85,4 +101,5 @@ func dispatch(raw_json: String, on_done: Callable = Callable()):
 
 # Single place where real coach tools are registered by later tickets.
 func _register_tools() -> void:
-	pass
+	if line_checker != null:
+		dispatcher.register_tool(line_checker.tool_spec())

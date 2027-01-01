@@ -14,8 +14,8 @@ const EN_PASSANT_FEN := "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
 const QUIET_FEN := "4k3/8/8/8/8/8/P7/4K3 w - - 0 1"
 const FOOLS_MATE_FEN := "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"
 const STALEMATE_FEN := "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"
-const WHITE_MATE_IN_2_FEN := "6k1/5ppp/8/8/8/8/5R2/4K2R w - - 0 1"
-const BLACK_MATE_IN_2_FEN := "4k2r/5r2/8/8/8/8/5PPP/6K1 b - - 0 1"
+const WHITE_MATE_IN_2_FEN := "6k1/5pp1/8/8/8/8/5R2/4K2R w - - 0 1"
+const BLACK_MATE_IN_2_FEN := "4k2r/5r2/8/8/8/8/5PP1/6K1 b - - 0 1"
 
 
 class FakeClock:
@@ -216,8 +216,8 @@ func test_open_captures_en_passant_checks_and_quiet_end():
 	var engine := FakeUCI.new()
 	engine.responses[EN_PASSANT_FEN] = _pv_response("e5d6", "cp 100", "e1e2", "cp 0")
 	engine.responses[QUIET_FEN] = _pv_response("a2a4", "cp 100", "e1e2", "cp 50")
-	var check_fen := "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1"
-	engine.responses[check_fen] = _pv_response("e2e7", "cp 500", "e2e3", "cp 400")
+	var check_fen := "4k3/8/8/8/8/8/3R4/4K3 w - - 0 1"
+	engine.responses[check_fen] = _pv_response("d2d8", "cp 500", "d2e2", "cp 400")
 
 	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
 	var h1 = _call_check(coach, [{"fen": EN_PASSANT_FEN, "moves": []}])
@@ -231,7 +231,7 @@ func test_open_captures_en_passant_checks_and_quiet_end():
 	assert_eq(l2.tactics_open, true, "available checks must mark tactics_open true")
 	assert_true(l2.open_checks.size() > 0, "open_checks must list legal checking moves")
 	var chk_moves: Array = l2.open_checks.map(func(x): return x.move)
-	assert_true("e2e7" in chk_moves, "rook check e2e7 must be listed")
+	assert_true("d2d8" in chk_moves, "rook check d2d8 must be listed")
 
 	var h3 = _call_check(coach, [{"fen": QUIET_FEN, "moves": []}], 3)
 	var l3: Dictionary = _payload(_parse(h3.response)).lines[0]
@@ -243,26 +243,32 @@ func test_open_captures_en_passant_checks_and_quiet_end():
 
 func test_mate_scores_for_both_colours():
 	var engine := FakeUCI.new()
-	# White plays h1h8 (gives mate in 2: Black has mate -1), Black plays f7f2 (blunder? no, test both)
-	var after_rh8 := "6kR/5ppp/8/8/8/8/5R2/4K3 b - - 1 1"
-	var after_rh1 := "4k3/5r2/8/8/8/8/5PPP/6Kr w - - 1 2"
-	# White starts with mate in 2; plays h1h8 -> opponent has mate -1 => White played_score mate +2.
-	engine.responses[WHITE_MATE_IN_2_FEN] = _pv_response("h1h8 g8h8", "mate 2", "f2f7", "cp 0")
+	var after_rh8 := "6kR/5pp1/8/8/8/8/5R2/4K3 b - - 1 1"
+	var after_rh1 := "4k3/5r2/8/8/8/8/5PP1/6Kr w - - 1 2"
+	# Omit played moves from before.pv so the checker MUST invert the opponent's mate score.
+	# White plays h1h8 -> Black has mate -1 => White played_score mate +2.
+	engine.responses[WHITE_MATE_IN_2_FEN] = _pv_response("f2f7", "mate 2")
 	engine.responses[after_rh8] = _pv_response("g8h8", "mate -1")
-	# Black starts with mate in 2; plays h8h1 -> opponent has mate -1 => Black played_score mate +2.
-	engine.responses[BLACK_MATE_IN_2_FEN] = _pv_response("h8h1 g1h1", "mate 2", "f7f2", "cp 0")
+	# Black plays h8h1 -> White has mate -1 => Black played_score mate +2.
+	engine.responses[BLACK_MATE_IN_2_FEN] = _pv_response("f7f2", "mate 2")
 	engine.responses[after_rh1] = _pv_response("g1h1", "mate -1")
-	# White blunders into getting mated in 2 (after move, Black has mate +2 => White played_score mate -2).
+	# White blunders into getting mated in 2 -> Black has mate +2 => White played_score mate -2.
 	var blunder_w_before := "6k1/8/8/8/8/8/5q2/6K1 w - - 0 1"
 	var blunder_w_after := "6k1/8/8/8/8/8/5q2/7K b - - 1 1"
-	engine.responses[blunder_w_before] = _pv_response("g1f2", "cp 0", "g1h1", "mate -1")
+	engine.responses[blunder_w_before] = _pv_response("g1f2", "cp 0")
 	engine.responses[blunder_w_after] = _pv_response("f2f1", "mate 2")
+	# Immediate checkmate delivered by Black (mate in 1).
+	var mate1_w_before := "rnb1kbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR w KQkq - 0 2"
+	var mate1_b_before := "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2"
+	engine.responses[mate1_b_before] = _pv_response("d8h4", "mate 1")
+	engine.responses[mate1_w_before] = _pv_response("e2e4", "cp 0")
 
 	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
 	var h = _call_check(coach, [
 		{"fen": WHITE_MATE_IN_2_FEN, "moves": ["h1h8"]},
 		{"fen": BLACK_MATE_IN_2_FEN, "moves": ["h8h1"]},
 		{"fen": blunder_w_before, "moves": ["g1h1"]},
+		{"fen": mate1_b_before, "moves": ["d8h4"]},
 	])
 	assert_true(h.done)
 	var resp := _parse(h.response)
@@ -282,6 +288,46 @@ func test_mate_scores_for_both_colours():
 	var wb: Dictionary = lines[2].moves[0]
 	assert_eq(int(wb.played_score.mate), -2, "White getting mated in 2 must invert to -2")
 	assert_true(float(wb.loss) > 0.4, "blundering into mate must show large loss")
+
+	var m1: Dictionary = lines[3].moves[0]
+	assert_eq(int(m1.played_score.mate), 1, "Immediate checkmate must report mate +1")
+	assert_eq(lines[3].terminal, "checkmate")
+	coach.free()
+
+
+func test_budget_override_and_convergence_stop_and_only_legal_move():
+	var engine := FakeUCI.new()
+	engine.auto_respond = false
+	var forced_fen := "7k/8/6K1/8/8/8/8/7R b - - 0 1"
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+
+	# Custom budget is passed to Stockfish and separates cache entries.
+	var h1 = _call_check(coach, [{"fen": START, "moves": [], "budget": 100000}], 1)
+	assert_true(not h1.done)
+	assert_true("go nodes 100000" in engine.pending_commands, "custom budget must be sent via go nodes")
+	# Stable 3 depths >= 12 triggers Analyser.converged -> stop_search once.
+	for depth in [10, 11, 12]:
+		engine.pending_callback.call("info depth %d multipv 1 score cp 20 pv e2e4" % depth)
+		engine.pending_callback.call("info depth %d multipv 2 score cp 10 pv d2d4" % depth)
+	assert_eq(engine.stop_calls, 1, "convergence must trigger stop_search once")
+	engine.pending_callback.call("bestmove e2e4")
+	assert_true(h1.done)
+
+	# Different budget on the same FEN must NOT reuse the 100000-node cache entry.
+	var h2 = _call_check(coach, [{"fen": START, "moves": [], "budget": 200000}], 2)
+	assert_true(not h2.done)
+	assert_true("go nodes 200000" in engine.pending_commands)
+	engine.finish_pending(_pv_response("e2e4", "cp 25", "d2d4", "cp 18"))
+	assert_true(h2.done)
+
+	# Single-legal-move position converges on PV1 alone without waiting for PV2.
+	var h3 = _call_check(coach, [{"fen": forced_fen, "moves": []}], 3)
+	assert_true(not h3.done)
+	for depth in [10, 11, 12]:
+		engine.pending_callback.call("info depth %d multipv 1 score cp -900 pv h8g8" % depth)
+	assert_eq(engine.stop_calls, 2, "only legal move must converge on PV1 alone")
+	engine.pending_callback.call("bestmove h8g8")
+	assert_true(h3.done)
 	coach.free()
 
 
@@ -391,6 +437,7 @@ func test_cancel_mid_search_cleans_up_and_next_call_succeeds():
 	assert_eq(engine.searches.size(), 1)
 	var stale_cb := engine.pending_callback
 	h1.cancel()
+	coach.poll()
 	assert_true(engine.stop_calls >= 1, "cancelling active search should send stop_search")
 
 	# Immediately issuing another check_line (even for the same line!) must work cleanly.

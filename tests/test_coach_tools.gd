@@ -771,7 +771,9 @@ func test_coach_node_defaults_and_injected_fakes():
 	assert_eq(coach.clock.today_iso(), Time.get_date_string_from_system(false), "today_iso must use local date")
 	assert_true(coach.clock.now_iso().ends_with("Z"), "now_iso must stay UTC with Z")
 	var listed := _parse(_send_sync(coach.dispatcher, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'))
-	assert_eq(listed.result.tools, [], "COACH-004 registers no real tools yet")
+	assert_true(listed.result.tools is Array, "tools/list must return an array")
+	for tool in listed.result.tools:
+		assert_true(tool is Dictionary and tool.get("name", "") is String and str(tool.get("name", "")) != "", "each listed tool must be a Dictionary with a non-empty name")
 	coach.free()
 
 	var fake_clock := FakeClock.new()
