@@ -7,6 +7,23 @@ const Server = preload("res://coach/server.gd")
 const Coach = preload("res://coach/coach.gd")
 const Dispatcher = preload("res://coach/dispatcher.gd")
 const MainScene = preload("res://ui/main.tscn")
+const Main = preload("res://ui/main.gd")
+const History = preload("res://core/history.gd")
+const HistoryStorage = preload("res://tests/history_storage.gd")
+
+
+class FakeUci extends "res://engine/uci.gd":
+	var hold_level := false
+
+	func start(_dirs := PackedStringArray()) -> bool:
+		return true
+
+	func set_level(_net_path: String) -> void:
+		if not hold_level and has_signal("level_ready"):
+			emit_signal("level_ready")
+
+	func request_policy(_start_fen: String, _moves: PackedStringArray) -> void:
+		pass
 
 
 class TestClock extends RefCounted:
@@ -86,13 +103,15 @@ func _read_http_response(peer: StreamPeerTCP, pump_fn: Callable, timeout_ms: int
 		if pump_fn.is_valid():
 			pump_fn.call()
 		peer.poll()
-		var avail := peer.get_available_bytes()
-		if avail > 0:
-			var res := peer.get_partial_data(avail)
-			if int(res[0]) == OK:
-				var chunk: PackedByteArray = res[1]
-				if not chunk.is_empty():
-					buf.append_array(chunk)
+		var st := peer.get_status()
+		if st == StreamPeerTCP.STATUS_CONNECTED:
+			var avail := peer.get_available_bytes()
+			if avail > 0:
+				var res := peer.get_partial_data(avail)
+				if int(res[0]) == OK:
+					var chunk: PackedByteArray = res[1]
+					if not chunk.is_empty():
+						buf.append_array(chunk)
 		if header_end == -1:
 			var sep := "\r\n\r\n".to_ascii_buffer()
 			header_end = _find_bytes(buf, sep)
@@ -123,7 +142,7 @@ func _read_http_response(peer: StreamPeerTCP, pump_fn: Callable, timeout_ms: int
 					"headers": headers,
 					"body": body_bytes.get_string_from_utf8(),
 				}
-			if content_length < 0 and peer.get_status() != StreamPeerTCP.STATUS_CONNECTED and peer.get_available_bytes() == 0:
+			if content_length < 0 and st != StreamPeerTCP.STATUS_CONNECTED:
 				return {
 					"ok": true,
 					"status": status_code,
@@ -131,7 +150,7 @@ func _read_http_response(peer: StreamPeerTCP, pump_fn: Callable, timeout_ms: int
 					"headers": headers,
 					"body": buf.slice(body_start).get_string_from_utf8(),
 				}
-		if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED and peer.get_available_bytes() == 0 and header_end == -1:
+		if st != StreamPeerTCP.STATUS_CONNECTED and header_end == -1:
 			return {"ok": false, "error": "connection closed before headers"}
 		OS.delay_msec(2)
 	return {"ok": false, "error": "timed out waiting for HTTP response"}
@@ -472,7 +491,12 @@ func test_malformed_http_oversized_body_and_server_keeps_serving():
 	assert_true(r_bad_json.body.contains('"id":null,'))
 	assert_eq(int(_parse_json(r_bad_json.body).error.code), -32700)
 
-	# Oversized Content-Length (> 2 MB) -> 413
+	# Oversized Content-Length (> 2 MB) WITHOUT auth must return 401 (checked before body read)
+	var r_unauth_big := _http_once(server.port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n".to_ascii_buffer(), pump)
+	assert_true(r_unauth_big.ok)
+	assert_eq(r_unauth_big.status, 401, "unauthenticated oversized POST must get 401 before buffering body")
+
+	# Oversized Content-Length (> 2 MB) with valid auth -> 413
 	var r_big := _http_once(server.port, ("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n" % token).to_ascii_buffer(), pump)
 	assert_true(r_big.ok)
 	assert_eq(r_big.status, 413)
@@ -598,8 +622,115 @@ func test_held_wait_concurrent_request_dropped_connection_and_status():
 	assert_true(r_after.ok)
 	assert_eq(r_after.status, 200)
 
+	# Stopping the server while a held wait is open must exit promptly and free the port
+	dispatcher.default_wait_ms = 5000
+	var peer_stop := _connect_tcp(server.port)
+	assert_true(peer_stop != null)
+	assert_true(_send_raw(peer_stop, _build_request("POST", "/mcp", {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Connection": "close"}, '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait_short","arguments":{}}}')))
+	var wait_deadline3 := Time.get_ticks_msec() + 1000
+	while not dispatcher.has_active_wait() and Time.get_ticks_msec() < wait_deadline3:
+		server.poll()
+		OS.delay_msec(2)
+	assert_true(dispatcher.has_active_wait(), "wait must be open before stop()")
+	var stop_port: int = server.port
+	var stop_t0 := Time.get_ticks_msec()
+	server.stop()
+	var stop_ms := Time.get_ticks_msec() - stop_t0
+	peer_stop.disconnect_from_host()
+	assert_true(stop_ms < 1000, "stop() during held wait must return promptly (took %d ms)" % stop_ms)
+	assert_true(not server.running)
+	assert_true(not dispatcher.has_active_wait(), "stop() must cancel open waits")
+	var reprobe := TCPServer.new()
+	assert_eq(reprobe.listen(stop_port, "127.0.0.1"), OK, "port must be free after stop() during held wait")
+	reprobe.stop()
+	_cleanup_dir(tmp)
+
+
+func test_idle_keepalive_and_mid_header_disconnect_no_errors():
+	var tmp := _make_temp_dir("disconnect")
+	var clock := TestClock.new()
+	var dispatcher = Dispatcher.new(clock)
+	var server = Server.new(dispatcher, tmp, clock)
+	assert_eq(server.start(0), OK)
+	var token := FileAccess.get_file_as_string(tmp.path_join("token")).strip_edges()
+	var pump := func(): server.poll()
+
+	# (a) Close an idle keep-alive connection after receiving a 200 OK response
+	var peer_idle := _connect_tcp(server.port)
+	assert_true(peer_idle != null)
+	assert_true(_send_raw(peer_idle, _build_request("POST", "/mcp", {"Authorization": "Bearer " + token, "Content-Type": "application/json"}, '{"jsonrpc":"2.0","id":1,"method":"ping"}')))
+	var r1 := _read_http_response(peer_idle, pump)
+	assert_true(r1.ok and r1.status == 200)
+	peer_idle.disconnect_from_host()
+	OS.delay_msec(30)
+	server.poll()
+
+	# (b) Drop connection mid-request headers
+	var peer_half := _connect_tcp(server.port)
+	assert_true(peer_half != null)
+	assert_true(_send_raw(peer_half, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n".to_ascii_buffer()))
+	OS.delay_msec(10)
+	peer_half.disconnect_from_host()
+	OS.delay_msec(30)
+	server.poll()
+
+	# Server must keep serving cleanly (ErrorLog fails the test if any !is_open() error logged)
+	var r_ok := _http_once(server.port, _build_request("POST", "/mcp", {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Connection": "close"}, '{"jsonrpc":"2.0","id":2,"method":"ping"}'), pump)
+	assert_true(r_ok.ok and r_ok.status == 200)
+	assert_true(r_ok.body.contains('"id":2,'))
+
 	server.stop()
 	_cleanup_dir(tmp)
+
+
+func test_corrupt_and_unreadable_token_file():
+	var clock := TestClock.new()
+	var dispatcher = Dispatcher.new(clock)
+
+	# 1. Corrupt short token ("x") must be replaced with a valid 64-hex token
+	var tmp_short := _make_temp_dir("tok-short")
+	var tok_path_short := tmp_short.path_join("token")
+	var f1 := FileAccess.open(tok_path_short, FileAccess.WRITE)
+	f1.store_string("x")
+	f1.close()
+	var s1 = Server.new(dispatcher, tmp_short, clock)
+	assert_eq(s1.start(0), OK)
+	var new_tok1 := FileAccess.get_file_as_string(tok_path_short).strip_edges()
+	assert_eq(new_tok1.length(), 64, "corrupt short token must be regenerated to 64 hex chars")
+	assert_true(new_tok1 != "x")
+	var r_old := _http_once(s1.port, _build_request("POST", "/mcp", {"Authorization": "Bearer x", "Content-Type": "application/json", "Connection": "close"}, '{"jsonrpc":"2.0","id":1,"method":"ping"}'), func(): s1.poll())
+	assert_eq(r_old.status, 401, "old corrupt token must be rejected")
+	var r_new := _http_once(s1.port, _build_request("POST", "/mcp", {"Authorization": "Bearer " + new_tok1, "Content-Type": "application/json", "Connection": "close"}, '{"jsonrpc":"2.0","id":2,"method":"ping"}'), func(): s1.poll())
+	assert_eq(r_new.status, 200, "regenerated 64-hex token must work")
+	s1.stop()
+	_cleanup_dir(tmp_short)
+
+	# 2. Multiline token must be replaced with a valid 64-hex token
+	var tmp_multi := _make_temp_dir("tok-multi")
+	var tok_path_multi := tmp_multi.path_join("token")
+	var f2 := FileAccess.open(tok_path_multi, FileAccess.WRITE)
+	f2.store_string("a".repeat(64) + "\nextra")
+	f2.close()
+	var s2 = Server.new(dispatcher, tmp_multi, clock)
+	assert_eq(s2.start(0), OK)
+	var new_tok2 := FileAccess.get_file_as_string(tok_path_multi).strip_edges()
+	assert_eq(new_tok2.length(), 64, "multiline token must be regenerated to 64 hex chars")
+	assert_true(new_tok2 != "a".repeat(64))
+	s2.stop()
+	_cleanup_dir(tmp_multi)
+
+	# 3. Unreadable token path (directory at token path) must fail start() cleanly without overwriting
+	var tmp_dir_tok := _make_temp_dir("tok-unreadable")
+	var tok_dir := tmp_dir_tok.path_join("token")
+	DirAccess.make_dir_recursive_absolute(tok_dir)
+	var s3 = Server.new(dispatcher, tmp_dir_tok, clock)
+	var err3: int = s3.start(0)
+	assert_true(err3 != OK, "unreadable token path must fail start()")
+	assert_true(not s3.running)
+	assert_true(s3.error != "", "unreadable token path must set error message")
+	assert_true(DirAccess.dir_exists_absolute(tok_dir), "unreadable token path must be left untouched")
+	s3.stop()
+	_cleanup_dir(tmp_dir_tok)
 
 
 func test_taken_port_reports_error_without_moving():
@@ -665,20 +796,66 @@ func test_coach_and_main_scene_integration():
 	probe.stop()
 	_cleanup_dir(tmp)
 
-	# MainScene creates Coach, starts server (or reports port_in_use without error), and releases on exit
+	# MainScene creates Coach on isolated dir/port, tracks game_running, and releases port on exit
+	var tmp_main := _make_temp_dir("main")
+	var tmp_hist := _make_temp_dir("main-hist")
 	var main = MainScene.instantiate()
+	main.coach_user_dir = tmp_main
+	main.coach_port = 0
+	main.uci.free()
+	main.uci = FakeUci.new()
+	main.maia = Main.MaiaPlayer.new(main.uci)
+	main.analysis_queue = Main.AnalysisQueue.new(null, tmp_hist.path_join("queue.json"))
+	main.history = History.new(tmp_hist)
+	main.preferences = Main.Settings.new(tmp_hist.path_join("settings.cfg"))
+	main.preferences.set_value("player_name", "You")
 	var root: Window = Engine.get_main_loop().root
 	root.add_child(main)
+	main.board_view.slide_seconds = 0
+	main.sound_player.select_theme("__coach005_silent__")
 	await Engine.get_main_loop().process_frame
 	assert_true(main.coach != null, "MainScene must create Coach node")
 	assert_true(main.coach.server != null, "MainScene must initialize coach server")
-	assert_true(main.coach.server.running or main.coach.server.port_in_use, "MainScene must attempt to listen on port 47391")
-	assert_eq(main.coach.game_running, false)
-	var was_running: bool = main.coach.server.running
+	assert_true(main.coach.server.running, "isolated MainScene server must actually start listening")
+	assert_eq(main.coach.game_running, false, "game_running must start false")
 	var main_port: int = main.coach.server.port
+
+	# Start a game against Maia -> game_running becomes true
+	var start_settings := {"colour": "w", "level": "maia-1500", "control": "3+2", "opening": "Free"}
+	await main._start(start_settings)
+	assert_eq(main.coach.game_running, true, "starting a game must set game_running to true")
+
+	# Finishing/resigning resets game_running to false
+	main.board_view.game.resign("w")
+	main._show_result()
+	assert_eq(main.coach.game_running, false, "finishing a game must reset game_running to false")
+
+	# Starting again and leaving to Home resets game_running to false
+	await main._start(start_settings)
+	assert_eq(main.coach.game_running, true)
+	main._show_home()
+	assert_eq(main.coach.game_running, false, "leaving a game via Home must reset game_running to false")
+
+	# Failed start after pausing analysis resets game_running to false
+	main.uci.hold_level = true
+	var start_task := func(): await main._start(start_settings)
+	start_task.call()
+	for _i in range(4):
+		await Engine.get_main_loop().process_frame
+		if main.coach.game_running:
+			break
+	assert_eq(main.coach.game_running, true, "game_running must be true while game start paused analysis")
+	main.uci.error = "simulated engine failure"
+	for _i in range(6):
+		await Engine.get_main_loop().process_frame
+		if not main._starting:
+			break
+	assert_eq(main.coach.game_running, false, "failed game start must reset game_running to false")
+
 	root.remove_child(main)
 	main.free()
-	if was_running:
-		var probe2 := TCPServer.new()
-		assert_eq(probe2.listen(main_port, "127.0.0.1"), OK, "closing MainScene must free port 47391 immediately")
-		probe2.stop()
+	var probe2 := TCPServer.new()
+	assert_eq(probe2.listen(main_port, "127.0.0.1"), OK, "closing MainScene must free its port immediately")
+	probe2.stop()
+	HistoryStorage.clean(tmp_hist)
+	_cleanup_dir(tmp_main)

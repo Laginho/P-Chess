@@ -11,12 +11,14 @@ const MCP_PATH := "/mcp"
 const TOKEN_FILE := "token"
 const MAX_HEADER_BYTES := 64 * 1024
 const MAX_BODY_BYTES := 2 * 1024 * 1024
+const MAX_CONNECTIONS := 32
 const ACCEPT_SLEEP_MS := 5
 const READ_SLEEP_MS := 2
 const WAIT_FAST_MS := 2
 const WAIT_IDLE_MS := 10
 const WAIT_FAST_WINDOW_MS := 50
 const IDLE_TIMEOUT_MS := 120000
+const WRITE_TIMEOUT_MS := 15000
 
 const _HEADER_SEP := [13, 10, 13, 10]
 const _CRLF := [13, 10]
@@ -72,11 +74,25 @@ func ensure_token() -> bool:
 	var abs_dir := ProjectSettings.globalize_path(user_dir)
 	var abs_token := abs_dir.path_join(TOKEN_FILE)
 	token_path = abs_token
+	if DirAccess.dir_exists_absolute(abs_token):
+		error = "Could not read coach token path because it is a directory."
+		return false
 	if FileAccess.file_exists(abs_token):
-		var existing := FileAccess.get_file_as_string(abs_token).strip_edges()
-		if existing != "":
+		var rf := FileAccess.open(abs_token, FileAccess.READ)
+		if rf == null:
+			error = "Could not read coach token file (error %d)." % FileAccess.get_open_error()
+			return false
+		var raw := rf.get_as_text()
+		var read_err := rf.get_error()
+		rf.close()
+		if read_err != OK and read_err != ERR_FILE_EOF:
+			error = "Could not read coach token file (error %d)." % read_err
+			return false
+		var existing := _strip_trailing_eol(raw)
+		if existing.length() == 64 and _is_hex_digits(existing):
 			_token = existing
 			return true
+		# Corrupt/invalid content (e.g. truncated or multiline): regenerate a fresh 64-hex token.
 	var mk_err := DirAccess.make_dir_recursive_absolute(abs_dir)
 	if mk_err != OK and not DirAccess.dir_exists_absolute(abs_dir):
 		error = "Could not create coach user directory (error %d)." % mk_err
@@ -142,11 +158,12 @@ func stop() -> void:
 	_stopping = true
 	_state_mutex.unlock()
 
-	_tcp.stop()
-
+	# Join the accept thread before stopping _tcp so the two never race on _tcp.
 	if _accept_thread != null:
 		_accept_thread.wait_to_finish()
 		_accept_thread = null
+
+	_tcp.stop()
 
 	var to_join: Array = []
 	_workers_mutex.lock()
@@ -278,6 +295,12 @@ func _accept_loop() -> void:
 		if _tcp.is_connection_available():
 			var peer := _tcp.take_connection()
 			if peer != null:
+				_workers_mutex.lock()
+				var active_count := _workers.size()
+				_workers_mutex.unlock()
+				if active_count >= MAX_CONNECTIONS:
+					peer.disconnect_from_host()
+					continue
 				var entry := WorkerEntry.new()
 				var t := Thread.new()
 				entry.thread = t
@@ -313,7 +336,8 @@ func _serve_connection(peer: StreamPeerTCP, entry: WorkerEntry) -> void:
 	var buf := PackedByteArray()
 	var keep_alive := true
 	while keep_alive and not _is_stopping():
-		var req := _read_request(peer, buf)
+		var deadline := Time.get_ticks_msec() + IDLE_TIMEOUT_MS
+		var req := _read_headers(peer, buf, deadline)
 		if req["eof"]:
 			break
 		if not req["ok"]:
@@ -323,23 +347,27 @@ func _serve_connection(peer: StreamPeerTCP, entry: WorkerEntry) -> void:
 			_send_response(peer, err_status, err_reason, "application/json", err_body.to_utf8_buffer(), {}, false)
 			break
 
-		buf = req["remainder"]
 		var method: String = str(req["method"])
 		var target: String = str(req["target"])
 		var headers: Dictionary = req["headers"]
 		var version: String = str(req["version"])
-		var body_bytes: PackedByteArray = req["body"]
+		var has_body: bool = bool(req["has_cl"]) or bool(req["has_te"])
 		keep_alive = _wants_keep_alive(version, headers)
 
-		# 1. Origin check (strictly absent or exact local loopback http origin).
+		# 1. Origin check BEFORE reading body (strictly absent or exact local loopback http origin).
 		var origin_count: int = int(req["origin_count"])
 		if origin_count > 1 or (origin_count == 1 and not _is_allowed_origin(str(headers.get("origin", "")))):
-			_send_response(peer, 403, "Forbidden", "application/json", '{"error":"origin rejected"}'.to_utf8_buffer(), {}, keep_alive)
+			var resp_ka := keep_alive and not has_body
+			_send_response(peer, 403, "Forbidden", "application/json", '{"error":"origin rejected"}'.to_utf8_buffer(), {}, resp_ka)
+			if not resp_ka:
+				break
+			buf = req["remainder"]
 			continue
 
-		# 2. Constant-time Bearer token check.
+		# 2. Constant-time Bearer token check BEFORE reading body.
 		var auth_count: int = int(req["auth_count"])
 		if auth_count != 1 or not _is_valid_auth(str(headers.get("authorization", "")), _token):
+			var resp_ka := keep_alive and not has_body
 			_send_response(
 				peer,
 				401,
@@ -347,8 +375,11 @@ func _serve_connection(peer: StreamPeerTCP, entry: WorkerEntry) -> void:
 				"application/json",
 				'{"error":"unauthorized"}'.to_utf8_buffer(),
 				{"WWW-Authenticate": "Bearer"},
-				keep_alive
+				resp_ka
 			)
+			if not resp_ka:
+				break
+			buf = req["remainder"]
 			continue
 
 		# 3. Path check.
@@ -357,11 +388,16 @@ func _serve_connection(peer: StreamPeerTCP, entry: WorkerEntry) -> void:
 		if q_pos != -1:
 			path = path.substr(0, q_pos)
 		if path != MCP_PATH:
-			_send_response(peer, 404, "Not Found", "text/plain", PackedByteArray(), {}, keep_alive)
+			var resp_ka := keep_alive and not has_body
+			_send_response(peer, 404, "Not Found", "text/plain", PackedByteArray(), {}, resp_ka)
+			if not resp_ka:
+				break
+			buf = req["remainder"]
 			continue
 
 		# 4. Method check.
 		if method != "POST":
+			var resp_ka := keep_alive and not has_body
 			_send_response(
 				peer,
 				405,
@@ -369,11 +405,27 @@ func _serve_connection(peer: StreamPeerTCP, entry: WorkerEntry) -> void:
 				"text/plain",
 				PackedByteArray(),
 				{"Allow": "POST"},
-				keep_alive
+				resp_ka
 			)
+			if not resp_ka:
+				break
+			buf = req["remainder"]
 			continue
 
-		# 5. Dispatch on the main thread and wait without blocking frames or ignoring disconnects.
+		# 5. Read request body now that Origin, auth, path, and method passed.
+		var body_res := _read_body(peer, req, deadline)
+		if body_res["eof"]:
+			break
+		if not body_res["ok"]:
+			var b_status: int = int(body_res["status"])
+			var b_reason: String = str(body_res["reason"])
+			var b_body := JSON.stringify({"error": str(body_res["message"])})
+			_send_response(peer, b_status, b_reason, "application/json", b_body.to_utf8_buffer(), {}, false)
+			break
+		buf = body_res["remainder"]
+		var body_bytes: PackedByteArray = body_res["body"]
+
+		# 6. Dispatch on the main thread and wait without blocking frames or ignoring disconnects.
 		var job := DispatchJob.new()
 		job.raw_json = body_bytes.get_string_from_utf8()
 		_queue_mutex.lock()
@@ -435,6 +487,9 @@ func _serve_connection(peer: StreamPeerTCP, entry: WorkerEntry) -> void:
 func _read_more(peer: StreamPeerTCP, buf: PackedByteArray, deadline_ms: int) -> Dictionary:
 	while not _is_stopping():
 		peer.poll()
+		var st := peer.get_status()
+		if st != StreamPeerTCP.STATUS_CONNECTED:
+			return {"ok": false, "eof": true, "buf": buf}
 		var avail := peer.get_available_bytes()
 		if avail > 0:
 			var res := peer.get_partial_data(avail)
@@ -445,18 +500,14 @@ func _read_more(peer: StreamPeerTCP, buf: PackedByteArray, deadline_ms: int) -> 
 				return {"ok": true, "eof": false, "buf": buf}
 			if err != OK and err != ERR_BUSY:
 				return {"ok": false, "eof": true, "buf": buf}
-		var st := peer.get_status()
-		if st != StreamPeerTCP.STATUS_CONNECTED:
-			return {"ok": false, "eof": true, "buf": buf}
 		if Time.get_ticks_msec() >= deadline_ms:
 			return {"ok": false, "eof": true, "buf": buf}
 		OS.delay_msec(READ_SLEEP_MS)
 	return {"ok": false, "eof": true, "buf": buf}
 
 
-func _read_request(peer: StreamPeerTCP, initial_buf: PackedByteArray) -> Dictionary:
+func _read_headers(peer: StreamPeerTCP, initial_buf: PackedByteArray, deadline: int) -> Dictionary:
 	var buf := initial_buf
-	var deadline := Time.get_ticks_msec() + IDLE_TIMEOUT_MS
 	var header_end := _find_seq(buf, _HEADER_SEP, 0)
 	while header_end == -1:
 		if buf.size() > MAX_HEADER_BYTES:
@@ -533,9 +584,36 @@ func _read_request(peer: StreamPeerTCP, initial_buf: PackedByteArray) -> Diction
 
 	if has_te and has_cl:
 		return _http_err(400, "Bad Request", "Both Transfer-Encoding and Content-Length present")
+	if has_te and te_value.strip_edges().to_lower() != "chunked":
+		return _http_err(400, "Bad Request", "Unsupported Transfer-Encoding")
+	if has_cl and not _is_digits(cl_value):
+		return _http_err(400, "Bad Request", "Invalid Content-Length")
 
+	return {
+		"ok": true,
+		"eof": false,
+		"method": method,
+		"target": target,
+		"version": version,
+		"headers": headers,
+		"origin_count": origin_count,
+		"auth_count": auth_count,
+		"has_cl": has_cl,
+		"cl_value": cl_value,
+		"has_te": has_te,
+		"te_value": te_value,
+		"remainder": after_headers,
+	}
+
+
+func _read_body(peer: StreamPeerTCP, req: Dictionary, deadline: int) -> Dictionary:
 	var body := PackedByteArray()
+	var after_headers: PackedByteArray = req["remainder"]
 	var remainder := after_headers
+	var has_te: bool = bool(req["has_te"])
+	var te_value: String = str(req["te_value"])
+	var has_cl: bool = bool(req["has_cl"])
+	var cl_value: String = str(req["cl_value"])
 	if has_te:
 		if te_value.strip_edges().to_lower() != "chunked":
 			return _http_err(400, "Bad Request", "Unsupported Transfer-Encoding")
@@ -564,12 +642,6 @@ func _read_request(peer: StreamPeerTCP, initial_buf: PackedByteArray) -> Diction
 	return {
 		"ok": true,
 		"eof": false,
-		"method": method,
-		"target": target,
-		"version": version,
-		"headers": headers,
-		"origin_count": origin_count,
-		"auth_count": auth_count,
 		"body": body,
 		"remainder": remainder,
 	}
@@ -653,7 +725,10 @@ func _send_response(peer: StreamPeerTCP, code: int, reason: String, content_type
 func _write_all(peer: StreamPeerTCP, data: PackedByteArray) -> bool:
 	var total := data.size()
 	var sent := 0
+	var deadline := Time.get_ticks_msec() + WRITE_TIMEOUT_MS
 	while sent < total and not _is_stopping():
+		if Time.get_ticks_msec() >= deadline:
+			return false
 		var res := peer.put_partial_data(data.slice(sent))
 		var err := int(res[0])
 		var written := int(res[1])
@@ -719,6 +794,17 @@ static func _is_digits(s: String) -> bool:
 		if c < 48 or c > 57:
 			return false
 	return true
+
+
+static func _strip_trailing_eol(s: String) -> String:
+	var end := s.length()
+	while end > 0:
+		var c := s.unicode_at(end - 1)
+		if c == 10 or c == 13:
+			end -= 1
+		else:
+			break
+	return s.substr(0, end)
 
 
 static func _is_hex_digits(s: String) -> bool:
