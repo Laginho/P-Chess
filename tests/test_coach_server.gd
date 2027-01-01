@@ -477,11 +477,28 @@ func test_malformed_http_oversized_body_and_server_keeps_serving():
 	assert_true(r_big.ok)
 	assert_eq(r_big.status, 413)
 
+	# Oversized chunked body (> 2 MB declared chunk) -> 413
+	var r_big_chunk := _http_once(server.port, ("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2dc6c0\r\n" % token).to_ascii_buffer(), pump)
+	assert_true(r_big_chunk.ok)
+	assert_eq(r_big_chunk.status, 413)
+
 	# Server must keep serving normal requests after every error
 	var r_after := _http_once(server.port, _build_request("POST", "/mcp", {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Connection": "close"}, '{"jsonrpc":"2.0","id":77,"method":"ping"}'), pump)
 	assert_true(r_after.ok)
 	assert_eq(r_after.status, 200)
 	assert_true(r_after.body.contains('"id":77,'))
+
+	# Large response (~400 KB) must stream completely via put_partial_data() loop
+	dispatcher.register_tool({
+		"name": "big_reply",
+		"description": "Returns ~400 KB payload",
+		"inputSchema": {"type": "object", "properties": {}},
+		"handler": func(_args, ctx): ctx.succeed({"blob": "x".repeat(400000)}),
+	})
+	var r_large := _http_once(server.port, _build_request("POST", "/mcp", {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Connection": "close"}, '{"jsonrpc":"2.0","id":78,"method":"tools/call","params":{"name":"big_reply","arguments":{}}}'), pump, 5000)
+	assert_true(r_large.ok)
+	assert_eq(r_large.status, 200)
+	assert_true(r_large.body.length() > 400000, "large response must arrive intact (%d bytes)" % r_large.body.length())
 
 	server.stop()
 	_cleanup_dir(tmp)
