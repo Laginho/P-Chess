@@ -4,6 +4,7 @@ extends Node
 # This is the single place where real coach tools are registered.
 
 const Dispatcher = preload("res://coach/dispatcher.gd")
+const Records = preload("res://coach/records.gd")
 const UCI = preload("res://engine/uci.gd")
 
 const DEFAULT_USER_DIR := "user://coach"
@@ -29,6 +30,7 @@ var user_dir: String = DEFAULT_USER_DIR
 var engine
 var network
 var clock
+var records
 var dispatcher
 
 var _owns_engine: bool = false
@@ -47,6 +49,8 @@ func _init(deps: Dictionary = {}) -> void:
 		clock = deps["clock"]
 	else:
 		clock = SystemClock.new()
+	var record_writer: Callable = deps["record_writer"] if deps.has("record_writer") and deps["record_writer"] is Callable else Callable()
+	records = Records.new(user_dir, clock, record_writer)
 
 	dispatcher = Dispatcher.new(clock)
 	if deps.has("raised_wait_limit"):
@@ -85,4 +89,33 @@ func dispatch(raw_json: String, on_done: Callable = Callable()):
 
 # Single place where real coach tools are registered by later tickets.
 func _register_tools() -> void:
-	pass
+	dispatcher.register_tool({
+		"name": "save_record",
+		"description": "Save one or more student record items (profile, decision, judgement, or task). Valid items are saved even if other items in the batch are refused.",
+		"inputSchema": {
+			"type": "object",
+			"required": ["items"],
+			"additionalProperties": false,
+			"properties": {
+				"items": {
+					"type": "array",
+					"minItems": 1,
+				},
+			},
+		},
+		"handler": func(args, ctx):
+			var res: Dictionary = records.save_batch(args["items"])
+			if not res["ok"]:
+				ctx.refuse(str(res["reason"]), {
+					"saved": res["saved"],
+					"refused": res["refused"],
+					"damaged_files": res["damaged_files"],
+				})
+				return
+			ctx.succeed({
+				"saved": res["saved"],
+				"refused": res["refused"],
+				"damaged_files": res["damaged_files"],
+				"next_step": res["next_step"],
+			}),
+	})
