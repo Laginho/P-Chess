@@ -23,6 +23,8 @@ var _queue: Array = []
 var _setup_sent: bool = false
 var _search_id: int = 0
 var _active_search_id: int = -1
+var _in_flight_engine_sid: int = -1
+var _engine_busy: bool = false
 var _active_search_fen: String = ""
 var _active_search_budget: int = 0
 var _only_legal_move: bool = false
@@ -57,10 +59,11 @@ func tool_spec() -> Dictionary:
 							"fen": {"type": "string", "minLength": 1},
 							"moves": {
 								"type": "array",
+								"maxItems": 64,
 								"items": {"type": "string", "minLength": 1},
 							},
 							"student_side": {"type": "string", "enum": ["w", "b"]},
-							"budget": {"type": "integer", "minimum": 1},
+							"budget": {"type": "integer", "minimum": 1, "maximum": Tunables.ANALYSIS_NODES},
 						},
 						"additionalProperties": false,
 					},
@@ -69,25 +72,21 @@ func tool_spec() -> Dictionary:
 			},
 			"additionalProperties": false,
 		},
-		"list_limits": {
-			"moves": -1,
-			"open_captures": -1,
-			"open_checks": -1,
-			"best_line": -1,
-		},
 		"next_step": DEFAULT_NEXT_STEP,
 		"handler": Callable(self, "handle_check_line"),
 	}
 
 
 func poll() -> void:
+	if _abort_if_game_running():
+		return
 	_prune_cancelled_jobs()
 	_pump_queue()
 
 
 func cancel() -> void:
 	_disconnect_engine_stopped()
-	if _active_search_id != -1 and _engine != null and _engine.has_method("stop_search") and not _stop_sent:
+	if _engine_busy and _engine != null and _engine.has_method("stop_search") and not _stop_sent:
 		_stop_sent = true
 		_engine.stop_search()
 	var jobs_to_abort: Array = []
@@ -97,7 +96,10 @@ func cancel() -> void:
 		jobs_to_abort.append(job)
 	_active_job = {}
 	_queue.clear()
-	_reset_search_state()
+	_reset_active_search_state()
+	_engine_busy = false
+	_in_flight_engine_sid = -1
+	_stop_sent = false
 	_is_game_running = Callable()
 	for job in jobs_to_abort:
 		var ctx = job.get("ctx")
@@ -106,6 +108,9 @@ func cancel() -> void:
 
 
 func handle_check_line(args: Dictionary, ctx) -> void:
+	if _abort_if_game_running():
+		ctx.refuse(MAIA_GAME_REFUSAL, {"game_running": true})
+		return
 	_prune_cancelled_jobs()
 	if _is_game_running.is_valid() and bool(_is_game_running.call()):
 		ctx.refuse(MAIA_GAME_REFUSAL, {"game_running": true})
@@ -160,7 +165,8 @@ func _validate_line(item: Dictionary, line_idx: int) -> Dictionary:
 		var raw_move := str(raw_moves[move_idx]).strip_edges()
 		var term := _terminal_state(board)
 		if term != "":
-			var reason := "Illegal move '%s' at line %d, move %d: position is already %s." % [raw_move, line_idx, move_idx, term]
+			var state_label := "finished (checkmate)" if term == "checkmate" else ("drawn (stalemate)" if term == "stalemate" else "already drawn")
+			var reason := "Position at line %d, move %d is %s; cannot play '%s'." % [line_idx, move_idx, state_label, raw_move]
 			return {
 				"ok": false,
 				"reason": reason,
@@ -233,6 +239,27 @@ func _start_line_item(spec: Dictionary, finish_cb: Callable, ctx) -> void:
 	_pump_queue()
 
 
+func _abort_if_game_running() -> bool:
+	if not (_is_game_running.is_valid() and bool(_is_game_running.call())):
+		return false
+	if _engine_busy and _engine != null and _engine.has_method("stop_search") and not _stop_sent:
+		_stop_sent = true
+		_engine.stop_search()
+	_reset_active_search_state()
+	var jobs_to_abort: Array = []
+	if not _active_job.is_empty():
+		jobs_to_abort.append(_active_job)
+	for job in _queue:
+		jobs_to_abort.append(job)
+	_active_job = {}
+	_queue.clear()
+	for job in jobs_to_abort:
+		var ctx = job.get("ctx")
+		if ctx != null:
+			ctx.refuse(MAIA_GAME_REFUSAL, {"game_running": true})
+	return true
+
+
 func _prune_cancelled_jobs() -> void:
 	var cancelled_jobs: Array = []
 	var kept_queue: Array = []
@@ -247,21 +274,26 @@ func _prune_cancelled_jobs() -> void:
 	if not _active_job.is_empty():
 		var active_ctx = _active_job.get("ctx")
 		if active_ctx != null and active_ctx.is_done() and not bool(_active_job.get("timed_out", false)):
-			if _active_search_id != -1 and _engine != null and _engine.has_method("stop_search") and not _stop_sent:
+			if _engine_busy and _active_search_id != -1 and _engine != null and _engine.has_method("stop_search") and not _stop_sent:
 				_stop_sent = true
 				_engine.stop_search()
 			cancelled_jobs.append(_active_job)
 			_active_job = {}
-			_reset_search_state()
+			_reset_active_search_state()
 
 	for job in cancelled_jobs:
 		var ctx = job.get("ctx")
 		if ctx != null:
-			ctx.refuse("cancelled")
+			if ctx.has_method("abandon_in_flight"):
+				ctx.abandon_in_flight()
+			else:
+				ctx.refuse("cancelled")
 
 
 func _pump_queue() -> void:
 	while true:
+		if _abort_if_game_running():
+			return
 		if _active_job.is_empty():
 			if _queue.is_empty():
 				return
@@ -282,27 +314,16 @@ func _pump_queue() -> void:
 			continue
 
 		var board = Board.from_fen(needed_fen)
-		var term := _terminal_state(board)
-		if term != "":
-			_pos_cache_put(needed_fen, budget, {
-				"fen": needed_fen,
-				"pv": [],
-				"best_move": "",
-				"terminal": term,
-				"terminal_score": -Tunables.CLASSIFICATION_CP_LIMIT if term == "checkmate" else 0,
-			})
-			continue
-
 		var ready := _ensure_engine_ready()
 		if not ready["ok"]:
 			_active_job = {}
-			_reset_search_state()
+			_reset_active_search_state()
 			_setup_sent = false
 			if ctx != null:
 				ctx.refuse(str(ready["reason"]), {"engine_unavailable": true})
 			continue
 
-		if _active_search_id != -1:
+		if _engine_busy:
 			return
 
 		_start_search(needed_fen, budget, board.legal_moves().size() == 1)
@@ -331,6 +352,8 @@ func _start_search(fen: String, budget: int, only_legal_move: bool) -> void:
 	_search_id += 1
 	var sid := _search_id
 	_active_search_id = sid
+	_in_flight_engine_sid = sid
+	_engine_busy = true
 	_active_search_fen = fen
 	_active_search_budget = budget
 	_only_legal_move = only_legal_move
@@ -350,10 +373,15 @@ func _start_search(fen: String, budget: int, only_legal_move: bool) -> void:
 
 
 func _on_engine_line(line: String, sid: int) -> void:
-	if sid != _active_search_id or _active_job.is_empty():
-		return
-
 	if line.begins_with("bestmove"):
+		if sid == _in_flight_engine_sid:
+			_engine_busy = false
+			_in_flight_engine_sid = -1
+			_stop_sent = false
+		if sid != _active_search_id or _active_job.is_empty():
+			_prune_cancelled_jobs()
+			_pump_queue()
+			return
 		var parts := line.split(" ", false)
 		var best_move: String = parts[1] if parts.size() >= 2 else ""
 		var pv: Array = []
@@ -366,7 +394,7 @@ func _on_engine_line(line: String, sid: int) -> void:
 			best_move = str(pv[0].moves[0])
 		var fen := _active_search_fen
 		var budget := _active_search_budget
-		_reset_search_state()
+		_reset_active_search_state()
 		_pos_cache_put(fen, budget, {
 			"fen": fen,
 			"pv": pv,
@@ -376,6 +404,9 @@ func _on_engine_line(line: String, sid: int) -> void:
 		})
 		_prune_cancelled_jobs()
 		_pump_queue()
+		return
+
+	if sid != _active_search_id or _active_job.is_empty():
 		return
 
 	if line.begins_with("info "):
@@ -407,9 +438,11 @@ func _on_engine_line(line: String, sid: int) -> void:
 
 
 func _on_engine_stopped() -> void:
-	var msg := "Stockfish stopped unexpectedly."
-	if _engine != null and "error" in _engine and str(_engine.error).strip_edges() != "":
-		msg = str(_engine.error)
+	var msg := "Stockfish stopped unexpectedly during analysis. Try calling check_line again."
+	if _engine != null and "error" in _engine:
+		var raw_err := str(_engine.error).strip_edges()
+		if raw_err != "" and not raw_err.contains("Restart the app"):
+			msg = "Stockfish stopped unexpectedly during analysis: %s Try calling check_line again." % raw_err
 	var failed_jobs: Array = []
 	if not _active_job.is_empty():
 		failed_jobs.append(_active_job)
@@ -417,7 +450,10 @@ func _on_engine_stopped() -> void:
 		failed_jobs.append(job)
 	_active_job = {}
 	_queue.clear()
-	_reset_search_state()
+	_reset_active_search_state()
+	_engine_busy = false
+	_in_flight_engine_sid = -1
+	_stop_sent = false
 	_setup_sent = false
 	for job in failed_jobs:
 		var ctx = job.get("ctx")
@@ -425,12 +461,11 @@ func _on_engine_stopped() -> void:
 			ctx.refuse(msg, {"engine_stopped": true})
 
 
-func _reset_search_state() -> void:
+func _reset_active_search_state() -> void:
 	_active_search_id = -1
 	_active_search_fen = ""
 	_active_search_budget = 0
 	_only_legal_move = false
-	_stop_sent = false
 	_lines = {}
 	_depths = {}
 	_completed = {}
@@ -499,11 +534,11 @@ func _build_line_result(spec: Dictionary) -> Dictionary:
 		var best_line_moves: Array = best_entry.get("moves", []).duplicate()
 		var best_score_dict := _score_dict(best_entry)
 
+		var after_term: String = str(mv["after_terminal"])
 		var after: Dictionary
 		if _pos_cache_has(fen_after, budget):
 			after = _pos_cache_get(fen_after, budget)
 		else:
-			var after_term: String = str(mv["after_terminal"])
 			after = {
 				"fen": fen_after,
 				"pv": [],
@@ -511,7 +546,7 @@ func _build_line_result(spec: Dictionary) -> Dictionary:
 				"terminal": after_term,
 				"terminal_score": -Tunables.CLASSIFICATION_CP_LIMIT if after_term == "checkmate" else 0,
 			}
-		var played_score_dict := _played_score_dict(after, before_pv, uci)
+		var played_score_dict := _played_score_dict(after, before_pv, uci, after_term)
 		var best_ep: float = Classification._ep(Classification._score(best_score_dict))
 		var played_ep: float = Classification._ep(Classification._score(played_score_dict))
 		var loss: float = maxf(0.0, best_ep - played_ep)
@@ -538,7 +573,6 @@ func _build_line_result(spec: Dictionary) -> Dictionary:
 	var final_board = Board.from_fen(final_fen)
 	var tactics := _open_tactics(final_board)
 	var out := {
-		"line_index": int(spec["line_index"]),
 		"fen": start_fen,
 		"final_fen": final_fen,
 		"student_side": str(spec["student_side"]),
@@ -627,7 +661,11 @@ static func _score_dict(line: Dictionary) -> Dictionary:
 	return {"cp": int(line.get("cp", 0))}
 
 
-static func _played_score_dict(after: Dictionary, before_pv: Array, uci: String) -> Dictionary:
+static func _played_score_dict(after: Dictionary, before_pv: Array, uci: String, after_terminal: String = "") -> Dictionary:
+	if after_terminal == "checkmate":
+		return {"mate": 1}
+	if after_terminal == "stalemate" or after_terminal == "draw":
+		return {"cp": 0}
 	for line: Dictionary in before_pv:
 		var moves: Array = line.get("moves", [])
 		if not moves.is_empty() and str(moves[0]) == uci:
