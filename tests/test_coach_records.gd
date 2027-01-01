@@ -793,15 +793,19 @@ func test_partial_delete_all_does_not_resurrect_deleted_stores():
 		]
 	}, 1)
 	var tasks_path := dir.path_join("tasks.json")
-	var lock_handle := FileAccess.open(tasks_path, FileAccess.READ)
-	assert_true(lock_handle != null)
+	coach.records.set_remover(func(path: String) -> Error:
+		if path.ends_with("tasks.json"):
+			return ERR_FILE_CANT_WRITE
+		return DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	)
 
 	var del: Dictionary = coach.records.delete_all()
-	lock_handle.close()
+	coach.records.set_remover(Callable())
 	# Profile must always be cleared in memory immediately even when tasks.json could not be deleted.
-	assert_eq(del.get("ok", false), false, "open handle on tasks.json should make delete_all partially fail")
+	assert_eq(del.get("ok", false), false, "remover hook failing tasks.json should make delete_all partially fail")
 	assert_eq(coach.records.get_profile().size(), 0, "deleted profile store must not stay in memory after partial delete_all")
 	assert_eq(coach.records.get_tasks().size(), 1, "undeleted tasks store must remain in memory")
+	assert_true(FileAccess.file_exists(tasks_path), "tasks.json should still exist after failed delete")
 	_tool_call(coach, "save_record", {
 		"items": [{"kind": "profile", "id": "p2", "key": "goal", "value": "1600"}]
 	}, 2)
@@ -830,4 +834,119 @@ func test_two_instances_do_not_clobber_each_other():
 	assert_eq(c3.records.get_decisions()[0].id, "d1")
 	assert_eq(c3.records.get_decisions()[1].id, "d2")
 	c3.free()
+	_remove_tree(dir)
+
+
+func test_vertical_tab_normalized_and_backslash_v_preserved():
+	var dir := _make_temp_dir("vtab")
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	var path_notes := "See C:\\videos\\demo"
+	# Send valid RFC 8259 \u000b escape directly (Godot's JSON.stringify emits invalid \v).
+	var raw_req := '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save_record","arguments":{"items":[{"kind":"decision","id":"d1","choice":"first","notes":"clean"},{"kind":"decision","id":"d2","choice":"second","notes":"line1\\u000bline2"},{"kind":"decision","id":"d3","choice":"third","notes":"See C:\\\\videos\\\\demo"}]}}}'
+	var resp := _send_sync(coach, raw_req)
+	assert_eq(resp.result.isError, false)
+	assert_eq(coach.records.get_decisions()[1].notes, "line1\nline2")
+	assert_eq(coach.records.get_decisions()[2].notes, path_notes)
+	coach.free()
+
+	var restarted = _new_coach(dir, clock)
+	assert_eq(restarted.records.damaged_files.size(), 0, "store with U+000B input must reload cleanly")
+	assert_eq(restarted.records.get_decisions().size(), 3)
+	assert_eq(restarted.records.get_decisions()[1].notes, "line1\nline2")
+	assert_eq(restarted.records.get_decisions()[2].notes, path_notes, "literal backslash-v path must stay intact")
+	restarted.free()
+	_remove_tree(dir)
+
+
+func test_failed_first_write_cleans_tmp_and_does_not_block_store():
+	var dir := _make_temp_dir("first_write_fail")
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	var tasks_tmp := dir.path_join("tasks.json.tmp")
+	coach.records.set_writer(func(p: String, bytes: PackedByteArray) -> Error:
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(bytes.slice(0, 10))
+			f.flush()
+			f.close()
+		return ERR_FILE_CANT_WRITE
+	)
+	var fail_resp := _tool_call(coach, "save_record", {
+		"items": [
+			{"kind": "task", "id": "t1", "what": "First fail", "when": "today", "minutes": 10, "done": false, "verified_by": ""},
+		]
+	}, 1)
+	assert_eq(fail_resp.result.isError, true)
+	assert_true(not FileAccess.file_exists(tasks_tmp), "failed first write must remove its partial .tmp unconditionally")
+
+	coach.records.set_writer(Callable())
+	var ok_resp := _tool_call(coach, "save_record", {
+		"items": [
+			{"kind": "task", "id": "t2", "what": "Next succeeds", "when": "today", "minutes": 10, "done": false, "verified_by": ""},
+		]
+	}, 2)
+	assert_eq(ok_resp.result.isError, false, "store must not be blocked after a failed first write")
+	assert_eq(coach.records.get_tasks().size(), 1)
+	assert_eq(coach.records.get_tasks()[0].id, "t2")
+	coach.free()
+	_remove_tree(dir)
+
+
+func test_two_instances_respect_delete_all():
+	var dir := _make_temp_dir("two_inst_delete")
+	var clock := FakeClock.new()
+	var c1 = _new_coach(dir, clock)
+	_tool_call(c1, "save_record", {
+		"items": [{"kind": "task", "id": "t1", "what": "Old task", "when": "today", "minutes": 10, "done": false, "verified_by": ""}]
+	}, 1)
+	var c2 = _new_coach(dir, clock)
+	assert_eq(c2.records.delete_all().get("ok", false), true)
+	_tool_call(c1, "save_record", {
+		"items": [{"kind": "task", "id": "t2", "what": "New task", "when": "today", "minutes": 15, "done": false, "verified_by": ""}]
+	}, 2)
+	c1.free()
+	c2.free()
+
+	var c3 = _new_coach(dir, clock)
+	assert_eq(c3.records.get_tasks().size(), 1, "delete_all by instance B must not be undone when instance A saves")
+	assert_eq(c3.records.get_tasks()[0].id, "t2")
+	c3.free()
+	_remove_tree(dir)
+
+
+func test_rename_failure_immediate_recovery_and_note():
+	var dir := _make_temp_dir("rename_recover")
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	var calls := [0]
+	coach.records.set_renamer(func(tmp: String, target: String) -> Error:
+		calls[0] += 1
+		if calls[0] == 1:
+			if FileAccess.file_exists(target):
+				DirAccess.remove_absolute(target)
+			return ERR_FILE_ALREADY_IN_USE
+		return DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(target))
+	)
+	var ok_resp := _tool_call(coach, "save_record", {
+		"items": [{"kind": "task", "id": "t_rec", "what": "Recover rename", "when": "today", "minutes": 10, "done": false, "verified_by": ""}]
+	}, 1)
+	assert_eq(ok_resp.result.isError, false, "immediate recovery rename should succeed when second rename works")
+	assert_eq(calls[0], 2)
+	assert_eq(coach.records.get_tasks().size(), 1)
+	coach.free()
+
+	var coach2 = _new_coach(dir, clock)
+	coach2.records.set_renamer(func(_tmp: String, target: String) -> Error:
+		if FileAccess.file_exists(target):
+			DirAccess.remove_absolute(target)
+		return ERR_FILE_CANT_OPEN
+	)
+	var fail_resp := _tool_call(coach2, "save_record", {
+		"items": [{"kind": "task", "id": "t_keep", "what": "Keep tmp", "when": "today", "minutes": 10, "done": false, "verified_by": ""}]
+	}, 2)
+	assert_eq(fail_resp.result.isError, true)
+	assert_true(str(_tool_payload(fail_resp).refused[0].reason).contains(".tmp"), "refusal must tell caller pending write remains in .tmp")
+	assert_true(FileAccess.file_exists(dir.path_join("tasks.json.tmp")))
+	coach2.free()
 	_remove_tree(dir)

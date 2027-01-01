@@ -40,15 +40,17 @@ var damaged_files: Array = []
 var _clock
 var _tmp_writer: Callable = Callable()
 var _renamer: Callable = Callable()
+var _remover: Callable = Callable()
 var _stores: Dictionary = {}
 var _damaged_by_store: Dictionary = {}
 
 
-func _init(dir: String = "user://coach", clock = null, writer: Callable = Callable(), renamer: Callable = Callable()) -> void:
+func _init(dir: String = "user://coach", clock = null, writer: Callable = Callable(), renamer: Callable = Callable(), remover: Callable = Callable()) -> void:
 	user_dir = dir
 	_clock = clock
 	_tmp_writer = writer
 	_renamer = renamer
+	_remover = remover
 	reload()
 
 
@@ -62,6 +64,11 @@ func set_writer(writer: Callable) -> void:
 # Cleanup guards always run through the real path afterward.
 func set_renamer(renamer: Callable) -> void:
 	_renamer = renamer
+
+
+# Optional fine-grained hook for removing a file during delete_all().
+func set_remover(remover: Callable) -> void:
+	_remover = remover
 
 
 func reload() -> void:
@@ -221,7 +228,7 @@ func save_batch(items: Array) -> Dictionary:
 			})
 			continue
 
-		var entry: Dictionary = check["entry"]
+		var entry: Dictionary = _sanitize_strings(check["entry"])
 		known_ids[entry["id"]] = true
 		staged_by_store[store].append({"index": i, "kind": kind, "entry": entry})
 
@@ -294,14 +301,15 @@ func record_answer(item: Dictionary) -> Dictionary:
 	if not check["ok"]:
 		return check
 
+	var sanitized_entry: Dictionary = _sanitize_strings(check["entry"])
 	var candidate: Array = _stores[store].duplicate(true)
-	candidate.append(check["entry"])
+	candidate.append(sanitized_entry)
 	var write_res := _atomic_write_json(store, {"version": SCHEMA_VERSION, "entries": candidate})
 	if not write_res["ok"]:
 		return write_res
 
 	_stores[store] = candidate
-	return {"ok": true, "entry": check["entry"].duplicate(true)}
+	return {"ok": true, "entry": sanitized_entry.duplicate(true)}
 
 
 func save_lesson(lesson_id: String, lesson_data: Dictionary) -> Dictionary:
@@ -323,13 +331,13 @@ func delete_all() -> Dictionary:
 		var tmp_ok := true
 
 		if FileAccess.file_exists(target_path):
-			var err := DirAccess.remove_absolute(_global_path(target_path))
+			var err := _remove_file(target_path)
 			if err != OK:
 				target_ok = false
 				errors.append("%s (%s)" % [_store_filename(store), error_string(err)])
 
 		if FileAccess.file_exists(tmp_path):
-			var tmp_err := DirAccess.remove_absolute(_global_path(tmp_path))
+			var tmp_err := _remove_file(tmp_path)
 			if tmp_err != OK:
 				tmp_ok = false
 				errors.append("%s.tmp (%s)" % [_store_filename(store), error_string(tmp_err)])
@@ -354,7 +362,7 @@ func _save_map_entry(store: String, key: String, data: Dictionary) -> Dictionary
 		return writable
 
 	var candidate: Dictionary = _stores[store].duplicate(true)
-	var entry: Dictionary = data.duplicate(true)
+	var entry: Dictionary = _sanitize_strings(data.duplicate(true))
 	var existing_date := ""
 	var existing_created := ""
 	var existing_unix := 0
@@ -687,8 +695,7 @@ func _ensure_writable_and_fresh(store: String) -> Dictionary:
 		_mark_damaged(store, str(check["reason"]), bool(check.get("transient", false)), str(check.get("file", _store_filename(store))), str(check.get("path", _store_path(store))))
 		return {"ok": false, "reason": _damaged_refusal_reason(store)}
 	_clear_damaged(store)
-	if check["exists"]:
-		_stores[store] = check["data"]
+	_stores[store] = check["data"]
 	return {"ok": true}
 
 
@@ -858,7 +865,7 @@ func _atomic_write_json(store: String, payload: Dictionary) -> Dictionary:
 
 	var write_err: Error = int(_tmp_writer.call(tmp_path, expected_bytes)) if _tmp_writer.is_valid() else _default_write_tmp(tmp_path, expected_bytes)
 	if write_err != OK:
-		_cleanup_tmp_if_target_exists(tmp_path, path)
+		_remove_tmp(tmp_path)
 		return {
 			"ok": false,
 			"reason": "Failed to write %s (%s)" % [filename, error_string(write_err)],
@@ -866,21 +873,37 @@ func _atomic_write_json(store: String, payload: Dictionary) -> Dictionary:
 
 	var verify := _read_file_bytes(tmp_path)
 	if not verify["ok"]:
-		_cleanup_tmp_if_target_exists(tmp_path, path)
+		_remove_tmp(tmp_path)
 		return {
 			"ok": false,
 			"reason": "Failed to verify temporary file for %s (%s)" % [filename, str(verify["reason"])],
 		}
 	var actual_bytes: PackedByteArray = verify["bytes"]
 	if actual_bytes != expected_bytes:
-		_cleanup_tmp_if_target_exists(tmp_path, path)
+		_remove_tmp(tmp_path)
 		return {
 			"ok": false,
 			"reason": "Temporary file verification failed for %s (wrote %d of %d bytes)" % [filename, actual_bytes.size(), expected_bytes.size()],
 		}
 
-	var rename_err: Error = int(_renamer.call(tmp_path, path)) if _renamer.is_valid() else DirAccess.rename_absolute(_global_path(tmp_path), _global_path(path))
+	var valid_tmp := _read_and_validate_file(store, tmp_path, filename + ".tmp")
+	if not valid_tmp["ok"]:
+		_remove_tmp(tmp_path)
+		return {
+			"ok": false,
+			"reason": "Temporary file validation failed for %s (%s)" % [filename, str(valid_tmp["reason"])],
+		}
+
+	var rename_err: Error = _do_rename(tmp_path, path)
 	if rename_err != OK:
+		if not FileAccess.file_exists(path) and FileAccess.file_exists(tmp_path):
+			var recovery_err: Error = _do_rename(tmp_path, path)
+			if recovery_err == OK:
+				return {"ok": true}
+			return {
+				"ok": false,
+				"reason": "Failed to replace %s (%s); pending write remains in %s.tmp for recovery (%s)" % [filename, error_string(rename_err), filename, error_string(recovery_err)],
+			}
 		_cleanup_tmp_if_target_exists(tmp_path, path)
 		return {
 			"ok": false,
@@ -888,6 +911,19 @@ func _atomic_write_json(store: String, payload: Dictionary) -> Dictionary:
 		}
 
 	return {"ok": true}
+
+
+func _do_rename(tmp_path: String, target_path: String) -> Error:
+	return int(_renamer.call(tmp_path, target_path)) if _renamer.is_valid() else DirAccess.rename_absolute(_global_path(tmp_path), _global_path(target_path))
+
+
+func _remove_file(path: String) -> Error:
+	return int(_remover.call(path)) if _remover.is_valid() else DirAccess.remove_absolute(_global_path(path))
+
+
+func _remove_tmp(tmp_path: String) -> void:
+	if FileAccess.file_exists(tmp_path):
+		DirAccess.remove_absolute(_global_path(tmp_path))
 
 
 func _default_write_tmp(tmp_path: String, expected_bytes: PackedByteArray) -> Error:
@@ -1041,6 +1077,24 @@ static func _is_valid_utf8(bytes: PackedByteArray) -> bool:
 		else:
 			return false
 	return true
+
+
+# Replace U+000B (vertical tab) with newline because Godot's JSON.stringify emits \v
+# which Godot's own JSON.parse rejects. Literal "\v" sequences (like C:\videos) stay intact.
+static func _sanitize_strings(value):
+	if typeof(value) == TYPE_STRING:
+		return str(value).replace(String.chr(11), "\n")
+	if value is Array:
+		var out: Array = []
+		for item in value:
+			out.append(_sanitize_strings(item))
+		return out
+	if value is Dictionary:
+		var out := {}
+		for k in value:
+			out[_sanitize_strings(k)] = _sanitize_strings(value[k])
+		return out
+	return value
 
 
 static func _deep_copy_value(value):
