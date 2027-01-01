@@ -1,0 +1,462 @@
+extends "res://tests/run.gd".Test
+
+# Line checker and check_line tool (COACH-007): tested through the dispatcher
+# with a fake UCI engine and a fake clock.
+# Red commit before coach/line_checker.gd exists and before check_line is registered.
+
+const Coach = preload("res://coach/coach.gd")
+const Classification = preload("res://core/classification.gd")
+
+const START := "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+const AFTER_E4 := "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+const AFTER_E4_E5 := "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+const EN_PASSANT_FEN := "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
+const QUIET_FEN := "4k3/8/8/8/8/8/P7/4K3 w - - 0 1"
+const FOOLS_MATE_FEN := "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"
+const STALEMATE_FEN := "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"
+const WHITE_MATE_IN_2_FEN := "6k1/5ppp/8/8/8/8/5R2/4K2R w - - 0 1"
+const BLACK_MATE_IN_2_FEN := "4k2r/5r2/8/8/8/8/5PPP/6K1 b - - 0 1"
+
+
+class FakeClock:
+	var now := 0
+
+	func now_msec() -> int:
+		return now
+
+	func now_unix() -> int:
+		return now / 1000
+
+	func today_iso() -> String:
+		return "2026-12-31"
+
+	func now_iso() -> String:
+		return "2026-12-31T00:00:00Z"
+
+
+class FakeUCI extends RefCounted:
+	signal stopped
+
+	var available := true
+	var error := ""
+	var engine_id := "Stockfish Test"
+	var start_should_succeed := true
+	var start_calls := 0
+	var stop_calls := 0
+	var searches: Array = []
+	var responses: Dictionary = {}
+	var auto_respond := true
+	var pending_callback := Callable()
+	var pending_fen := ""
+	var pending_commands: Array = []
+
+	func start(_dirs := PackedStringArray()) -> bool:
+		start_calls += 1
+		if start_should_succeed:
+			available = true
+			error = ""
+			engine_id = "Stockfish Test"
+			return true
+		available = false
+		error = "Stockfish is missing (engine/stockfish/stockfish.exe)."
+		return false
+
+	func new_game() -> void:
+		pass
+
+	func stop_search() -> void:
+		stop_calls += 1
+
+	func request_search(commands: PackedStringArray, callback: Callable) -> void:
+		var cmds := Array(commands)
+		var fen := ""
+		for cmd in cmds:
+			if str(cmd).begins_with("position fen "):
+				fen = str(cmd).trim_prefix("position fen ")
+		searches.append({"fen": fen, "commands": cmds})
+		pending_callback = callback
+		pending_fen = fen
+		pending_commands = cmds
+		if auto_respond and responses.has(fen):
+			_emit_lines(responses[fen], callback)
+
+	func finish_pending(lines_override = null) -> void:
+		var cb := pending_callback
+		var fen := pending_fen
+		pending_callback = Callable()
+		pending_fen = ""
+		if not cb.is_valid():
+			return
+		var lines: Array = lines_override if lines_override != null else responses.get(fen, [])
+		_emit_lines(lines, cb)
+
+	func crash(msg := "Stockfish stopped unexpectedly.") -> void:
+		available = false
+		error = msg
+		pending_callback = Callable()
+		pending_fen = ""
+		stopped.emit()
+
+	func _emit_lines(lines: Array, cb: Callable) -> void:
+		for line in lines:
+			cb.call(str(line))
+
+
+func _parse(text: String) -> Dictionary:
+	var parser := JSON.new()
+	assert_eq(parser.parse(text), OK, "response must be valid JSON: " + text)
+	assert_true(parser.data is Dictionary, "response root must be a JSON object")
+	return parser.data if parser.data is Dictionary else {}
+
+
+func _payload(resp: Dictionary) -> Dictionary:
+	var content: Array = resp.get("result", {}).get("content", [])
+	assert_eq(content.size(), 1, "tool response must have one content item")
+	return _parse(str(content[0].get("text", "")))
+
+
+func _call_check(coach, lines: Array, id_val = 1, extra_args: Dictionary = {}):
+	var args := {"lines": lines}
+	for k in extra_args:
+		args[k] = extra_args[k]
+	var raw := JSON.stringify({
+		"jsonrpc": "2.0",
+		"id": id_val,
+		"method": "tools/call",
+		"params": {"name": "check_line", "arguments": args},
+	})
+	return coach.dispatch(raw)
+
+
+func _pv_response(pv1_move: String, pv1_score: String, pv2_move := "", pv2_score := "") -> Array:
+	var out := ["info depth 12 multipv 1 score %s nodes 1000 pv %s" % [pv1_score, pv1_move]]
+	if pv2_move != "":
+		out.append("info depth 12 multipv 2 score %s nodes 1000 pv %s" % [pv2_score, pv2_move])
+	out.append("bestmove " + pv1_move.split(" ")[0])
+	return out
+
+
+func test_tools_list_includes_check_line():
+	var engine := FakeUCI.new()
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+	var h = coach.dispatch('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+	assert_true(h.done)
+	var names: Array = []
+	for tool in _parse(h.response).result.tools:
+		names.append(tool.name)
+	assert_true("check_line" in names, "tools/list must include check_line, got: " + str(names))
+	coach.free()
+
+
+func test_student_loss_and_reply_best_vs_non_best():
+	var engine := FakeUCI.new()
+	# White plays e2e4 (cp +20 vs best +20 -> 0 loss), Black plays c7c5 (cp -20 -> loss <= 0.02 vs best e7e5 cp -15)
+	# Wait: exact ep difference between cp 15 and cp 20 is ~0.0046 <= 0.02 (is_best: true).
+	engine.responses[START] = _pv_response("e2e4 e7e5", "cp 20", "d2d4 d7d5", "cp 15")
+	engine.responses[AFTER_E4] = _pv_response("e7e5 g1f3", "cp -15", "c7c5 g1f3", "cp -20")
+	# Position after 1. e4 c5: White plays h2h3 (bad), Black plays a7a6 (bad, loses > 0.02)
+	var after_c5 := "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+	var after_h3 := "rnbqkbnr/pp1ppppp/8/2p5/4P3/7P/PPPP1PP1/RNBQKBNR b KQkq - 0 2"
+	var after_a6 := "rnbqkbnr/1p1ppppp/p7/2p5/4P3/7P/PPPP1PP1/RNBQKBNR w KQkq - 0 3"
+	engine.responses[after_c5] = _pv_response("g1f3 d7d6", "cp 30", "d2d4 c5d4", "cp 20")
+	engine.responses[after_h3] = _pv_response("b8c6 g1f3", "cp 80", "e7e6 g1f3", "cp 70")
+	engine.responses[after_a6] = _pv_response("g1f3 b8c6", "cp -40", "d2d4 c5d4", "cp -50")
+
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+	var h = _call_check(coach, [{"fen": START, "moves": ["e2e4", "c5", "h3", "a6"], "student_side": "w"}])
+	assert_true(h.done)
+	var resp := _parse(h.response)
+	assert_eq(resp.result.isError, false, "check_line should succeed: " + h.response)
+	var data := _payload(resp)
+	assert_eq(data.partial, false)
+	var line: Dictionary = data.lines[0]
+	assert_eq(line.moves.size(), 4)
+
+	# Move 0: student plays best move e2e4 -> loss 0
+	var m0: Dictionary = line.moves[0]
+	assert_eq(m0.role, "student")
+	assert_eq(m0.move, "e2e4")
+	assert_eq(m0.san, "e4")
+	assert_eq(m0.best_move, "e2e4")
+	assert_true(absf(float(m0.loss)) < 0.0001, "best move loss must be ~0")
+
+	# Move 1: reply c5 (PV2, loses ~0.0046 <= 0.02) -> is_best true, best_move e7e5
+	var m1: Dictionary = line.moves[1]
+	assert_eq(m1.role, "reply")
+	assert_eq(m1.move, "c7c5")
+	assert_eq(m1.best_move, "e7e5")
+	var expected_m1_loss := Classification._ep(-15) - Classification._ep(-20)
+	assert_true(absf(float(m1.loss) - expected_m1_loss) < 0.0001)
+	assert_eq(m1.is_best, true, "reply losing <= 0.02 must count as best")
+
+	# Move 2: student plays h3 (not in PV) -> after_h3 opp cp +80 => mover cp -80 vs best cp +30
+	var m2: Dictionary = line.moves[2]
+	assert_eq(m2.role, "student")
+	assert_eq(m2.best_move, "g1f3")
+	var expected_m2_loss := Classification._ep(30) - Classification._ep(-80)
+	assert_true(absf(float(m2.loss) - expected_m2_loss) < 0.0001, "student loss must match Classification._ep")
+	assert_true(m2.best_line is Array and m2.best_line.size() >= 1)
+
+	# Move 3: reply a6 (not in PV) -> after_a6 opp cp -40 => mover cp +40 vs best cp +80
+	var m3: Dictionary = line.moves[3]
+	assert_eq(m3.role, "reply")
+	assert_eq(m3.best_move, "b8c6")
+	var expected_m3_loss := Classification._ep(80) - Classification._ep(40)
+	assert_true(absf(float(m3.loss) - expected_m3_loss) < 0.0001)
+	assert_eq(m3.is_best, false, "reply losing > 0.02 must not be marked best")
+	assert_true(expected_m3_loss > 0.02)
+
+	# Facts only: no verdict on student reasoning.
+	assert_true(not line.has("verdict"))
+	assert_true(not m2.has("verdict"))
+	coach.free()
+
+
+func test_open_captures_en_passant_checks_and_quiet_end():
+	var engine := FakeUCI.new()
+	engine.responses[EN_PASSANT_FEN] = _pv_response("e5d6", "cp 100", "e1e2", "cp 0")
+	engine.responses[QUIET_FEN] = _pv_response("a2a4", "cp 100", "e1e2", "cp 50")
+	var check_fen := "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1"
+	engine.responses[check_fen] = _pv_response("e2e7", "cp 500", "e2e3", "cp 400")
+
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+	var h1 = _call_check(coach, [{"fen": EN_PASSANT_FEN, "moves": []}])
+	var l1: Dictionary = _payload(_parse(h1.response)).lines[0]
+	assert_eq(l1.tactics_open, true, "en passant capture must count as open tactic")
+	var cap_moves: Array = l1.open_captures.map(func(x): return x.move)
+	assert_true("e5d6" in cap_moves, "open_captures must include en passant e5d6, got: " + str(cap_moves))
+
+	var h2 = _call_check(coach, [{"fen": check_fen, "moves": []}], 2)
+	var l2: Dictionary = _payload(_parse(h2.response)).lines[0]
+	assert_eq(l2.tactics_open, true, "available checks must mark tactics_open true")
+	assert_true(l2.open_checks.size() > 0, "open_checks must list legal checking moves")
+	var chk_moves: Array = l2.open_checks.map(func(x): return x.move)
+	assert_true("e2e7" in chk_moves, "rook check e2e7 must be listed")
+
+	var h3 = _call_check(coach, [{"fen": QUIET_FEN, "moves": []}], 3)
+	var l3: Dictionary = _payload(_parse(h3.response)).lines[0]
+	assert_eq(l3.tactics_open, false, "quiet endgame position must have tactics_open false")
+	assert_eq(l3.open_captures.size(), 0)
+	assert_eq(l3.open_checks.size(), 0)
+	coach.free()
+
+
+func test_mate_scores_for_both_colours():
+	var engine := FakeUCI.new()
+	# White plays h1h8 (gives mate in 2: Black has mate -1), Black plays f7f2 (blunder? no, test both)
+	var after_rh8 := "6kR/5ppp/8/8/8/8/5R2/4K3 b - - 1 1"
+	var after_rh1 := "4k3/5r2/8/8/8/8/5PPP/6Kr w - - 1 2"
+	# White starts with mate in 2; plays h1h8 -> opponent has mate -1 => White played_score mate +2.
+	engine.responses[WHITE_MATE_IN_2_FEN] = _pv_response("h1h8 g8h8", "mate 2", "f2f7", "cp 0")
+	engine.responses[after_rh8] = _pv_response("g8h8", "mate -1")
+	# Black starts with mate in 2; plays h8h1 -> opponent has mate -1 => Black played_score mate +2.
+	engine.responses[BLACK_MATE_IN_2_FEN] = _pv_response("h8h1 g1h1", "mate 2", "f7f2", "cp 0")
+	engine.responses[after_rh1] = _pv_response("g1h1", "mate -1")
+	# White blunders into getting mated in 2 (after move, Black has mate +2 => White played_score mate -2).
+	var blunder_w_before := "6k1/8/8/8/8/8/5q2/6K1 w - - 0 1"
+	var blunder_w_after := "6k1/8/8/8/8/8/5q2/7K b - - 1 1"
+	engine.responses[blunder_w_before] = _pv_response("g1f2", "cp 0", "g1h1", "mate -1")
+	engine.responses[blunder_w_after] = _pv_response("f2f1", "mate 2")
+
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+	var h = _call_check(coach, [
+		{"fen": WHITE_MATE_IN_2_FEN, "moves": ["h1h8"]},
+		{"fen": BLACK_MATE_IN_2_FEN, "moves": ["h8h1"]},
+		{"fen": blunder_w_before, "moves": ["g1h1"]},
+	])
+	assert_true(h.done)
+	var resp := _parse(h.response)
+	assert_eq(resp.result.isError, false, "mate checks should succeed: " + h.response)
+	var lines: Array = _payload(resp).lines
+
+	var wm: Dictionary = lines[0].moves[0]
+	assert_eq(int(wm.played_score.mate), 2, "White mate-in-2 must preserve +2")
+	assert_eq(int(wm.best_score.mate), 2)
+	assert_true(absf(float(wm.loss)) < 0.0001)
+
+	var bm: Dictionary = lines[1].moves[0]
+	assert_eq(int(bm.played_score.mate), 2, "Black mate-in-2 must preserve +2")
+	assert_eq(int(bm.best_score.mate), 2)
+	assert_true(absf(float(bm.loss)) < 0.0001)
+
+	var wb: Dictionary = lines[2].moves[0]
+	assert_eq(int(wb.played_score.mate), -2, "White getting mated in 2 must invert to -2")
+	assert_true(float(wb.loss) > 0.4, "blundering into mate must show large loss")
+	coach.free()
+
+
+func test_invalid_fen_illegal_move_and_terminal_positions():
+	var engine := FakeUCI.new()
+	engine.responses[START] = _pv_response("e2e4", "cp 20", "d2d4", "cp 15")
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+
+	# Invalid FEN must never reach Stockfish.
+	var h_bad_fen = _call_check(coach, [{"fen": START}, {"fen": "not-a-fen"}], 1)
+	var r_bad_fen := _parse(h_bad_fen.response)
+	assert_eq(r_bad_fen.result.isError, true)
+	var p_bad_fen := _payload(r_bad_fen)
+	assert_eq(int(p_bad_fen.line_index), 1)
+	assert_eq(engine.searches.size(), 0, "invalid FEN must never be sent to Stockfish")
+
+	# Illegal move names its line_index and move_index.
+	var h_illegal = _call_check(coach, [{"fen": START, "moves": ["e2e4", "e7e4"]}], 2)
+	var r_illegal := _parse(h_illegal.response)
+	assert_eq(r_illegal.result.isError, true)
+	var p_illegal := _payload(r_illegal)
+	assert_eq(int(p_illegal.line_index), 0)
+	assert_eq(int(p_illegal.move_index), 1)
+	assert_eq(str(p_illegal.move), "e7e4")
+
+	# Move after checkmate is illegal at that move_index.
+	var h_after_mate = _call_check(coach, [{"fen": FOOLS_MATE_FEN, "moves": ["e2e4"]}], 3)
+	var r_after_mate := _parse(h_after_mate.response)
+	assert_eq(r_after_mate.result.isError, true)
+	var p_after_mate := _payload(r_after_mate)
+	assert_eq(int(p_after_mate.move_index), 0)
+
+	# Terminal checkmate & stalemate are valid results, not errors.
+	var h_term = _call_check(coach, [
+		{"fen": FOOLS_MATE_FEN, "moves": []},
+		{"fen": STALEMATE_FEN, "moves": []},
+	], 4)
+	var r_term := _parse(h_term.response)
+	assert_eq(r_term.result.isError, false, "terminal positions must succeed")
+	var term_lines: Array = _payload(r_term).lines
+	assert_eq(term_lines[0].terminal, "checkmate")
+	assert_eq(term_lines[1].terminal, "stalemate")
+	assert_eq(engine.searches.size(), 0, "terminal positions must not search Stockfish")
+	coach.free()
+
+
+func test_slow_engine_partial_result_and_cache_reuse():
+	var clock := FakeClock.new()
+	var engine := FakeUCI.new()
+	engine.auto_respond = false
+	engine.responses[START] = _pv_response("e2e4", "cp 20", "d2d4", "cp 15")
+	engine.responses[AFTER_E4] = _pv_response("e7e5", "cp -20", "c7c5", "cp -25")
+	var coach = Coach.new({"engine": engine, "clock": clock})
+
+	var h1 = _call_check(coach, [
+		{"fen": START, "moves": ["e2e4"]},
+		{"fen": AFTER_E4, "moves": ["e7e5"]},
+	], 1)
+	assert_true(not h1.done, "slow engine must not block dispatch")
+	assert_eq(engine.searches.size(), 1)
+	engine.finish_pending()
+	assert_true(not h1.done, "still waiting on second line")
+	assert_eq(engine.searches.size(), 2)
+
+	# Timeout hits before line 2 completes.
+	clock.now = 45000
+	coach.poll()
+	assert_true(h1.done, "must return partial result at deadline")
+	var p1 := _payload(_parse(h1.response))
+	assert_eq(p1.partial, true)
+	assert_eq(p1.completed, 1)
+	assert_eq(p1.pending, 1)
+	assert_true(str(p1.next_step).to_lower().contains("call check_line again"))
+
+	# Line 2 finishes in background after timeout.
+	engine.finish_pending()
+
+	# Repeating the call reuses cached results with ZERO extra engine searches.
+	clock.now = 46000
+	var h2 = _call_check(coach, [
+		{"fen": START, "moves": ["e2e4"]},
+		{"fen": AFTER_E4, "moves": ["e7e5"]},
+	], 2)
+	assert_true(h2.done)
+	var p2 := _payload(_parse(h2.response))
+	assert_eq(p2.partial, false)
+	assert_eq(p2.completed, 2)
+	assert_eq(engine.searches.size(), 2, "cached positions and lines must never re-search")
+
+	# Different line sharing START reuses START position cache (0 new searches for START).
+	engine.responses[AFTER_E4_E5] = _pv_response("g1f3", "cp 25", "b1c3", "cp 20")
+	var h3 = _call_check(coach, [{"fen": START, "moves": ["e2e4", "e7e5"]}], 3)
+	assert_true(h3.done, "e2e4 and e7e5 are both in PV1 and cached by position")
+	assert_eq(engine.searches.size(), 2, "shared position cache must avoid re-searching START and AFTER_E4")
+	coach.free()
+
+
+func test_cancel_mid_search_cleans_up_and_next_call_succeeds():
+	var engine := FakeUCI.new()
+	engine.auto_respond = false
+	engine.responses[START] = _pv_response("e2e4", "cp 20", "d2d4", "cp 15")
+	engine.responses[AFTER_E4] = _pv_response("e7e5", "cp -20", "c7c5", "cp -25")
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+
+	var h1 = _call_check(coach, [{"fen": START, "moves": ["e2e4"]}], 1)
+	assert_true(not h1.done)
+	assert_eq(engine.searches.size(), 1)
+	var stale_cb := engine.pending_callback
+	h1.cancel()
+	assert_true(engine.stop_calls >= 1, "cancelling active search should send stop_search")
+
+	# Immediately issuing another check_line (even for the same line!) must work cleanly.
+	var h2 = _call_check(coach, [{"fen": START, "moves": ["e2e4"]}], 2)
+	assert_true(not h2.done)
+	assert_eq(engine.searches.size(), 2)
+	# Stale bestmove from cancelled search must be ignored.
+	stale_cb.call("bestmove d2d4")
+	assert_true(not h2.done, "stale callback from cancelled search must not complete new call")
+	engine.finish_pending()
+	assert_true(h2.done, "next call after cancel must succeed cleanly")
+	assert_eq(_parse(h2.response).result.isError, false)
+	coach.free()
+
+
+func test_missing_engine_and_engine_stop_then_recovery():
+	var engine := FakeUCI.new()
+	engine.available = false
+	engine.start_should_succeed = false
+	engine.responses[START] = _pv_response("e2e4", "cp 20", "d2d4", "cp 15")
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+
+	# Missing Stockfish -> clear refusal, not cached.
+	var h_missing = _call_check(coach, [{"fen": START, "moves": []}], 1)
+	assert_true(h_missing.done)
+	var r_missing := _parse(h_missing.response)
+	assert_eq(r_missing.result.isError, true)
+	assert_true(str(_payload(r_missing).reason).to_lower().contains("stockfish"))
+
+	# Stockfish returns, then stops mid-search.
+	engine.start_should_succeed = true
+	engine.auto_respond = false
+	var h_crash = _call_check(coach, [{"fen": START, "moves": []}], 2)
+	assert_true(not h_crash.done)
+	engine.crash("Stockfish exited with code 1.")
+	assert_true(h_crash.done, "mid-search engine stop must refuse immediately")
+	var r_crash := _parse(h_crash.response)
+	assert_eq(r_crash.result.isError, true)
+	assert_true(str(_payload(r_crash).reason).to_lower().contains("stockfish"))
+
+	# Once Stockfish is back, next call succeeds (failed position was NOT cached).
+	engine.auto_respond = true
+	var h_ok = _call_check(coach, [{"fen": START, "moves": []}], 3)
+	assert_true(h_ok.done)
+	assert_eq(_parse(h_ok.response).result.isError, false)
+	assert_eq(_payload(_parse(h_ok.response)).lines[0].best_move, "e2e4")
+	coach.free()
+
+
+func test_refused_while_game_against_maia_is_running():
+	var engine := FakeUCI.new()
+	engine.responses[START] = _pv_response("e2e4", "cp 20", "d2d4", "cp 15")
+	var coach = Coach.new({"engine": engine, "clock": FakeClock.new()})
+	assert_eq(coach.game_running, false)
+
+	coach.set_game_running(true)
+	assert_eq(coach.game_running, true)
+	var h_refused = _call_check(coach, [{"fen": START, "moves": []}], 1)
+	assert_true(h_refused.done)
+	var r_refused := _parse(h_refused.response)
+	assert_eq(r_refused.result.isError, true)
+	assert_true(str(_payload(r_refused).reason).to_lower().contains("maia"))
+	assert_eq(engine.searches.size(), 0, "must not search while game against Maia is running")
+
+	coach.set_game_running(false)
+	var h_ok = _call_check(coach, [{"fen": START, "moves": []}], 2)
+	assert_true(h_ok.done)
+	assert_eq(_parse(h_ok.response).result.isError, false)
+	coach.free()
