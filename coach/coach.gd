@@ -5,6 +5,7 @@ extends Node
 
 const Dispatcher = preload("res://coach/dispatcher.gd")
 const Records = preload("res://coach/records.gd")
+const Server = preload("res://coach/server.gd")
 const UCI = preload("res://engine/uci.gd")
 
 const DEFAULT_USER_DIR := "user://coach"
@@ -32,6 +33,8 @@ var network
 var clock
 var records
 var dispatcher
+var server = null
+var game_running: bool = false
 
 var _owns_engine: bool = false
 
@@ -72,16 +75,45 @@ func _process(_delta: float) -> void:
 	poll()
 
 
+func _exit_tree() -> void:
+	stop_server()
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
+		if server != null:
+			server.stop()
+			server = null
 		if dispatcher != null:
 			dispatcher.cancel_all()
 		if _owns_engine and is_instance_valid(engine) and engine is Node and engine.get_parent() == null:
 			engine.free()
 
 
+func set_game_running(running: bool) -> void:
+	game_running = running
+
+
+func start_server(port: int = Server.DEFAULT_PORT) -> int:
+	if server == null:
+		server = Server.new(dispatcher, user_dir, clock)
+	return server.start(port)
+
+
+func stop_server() -> void:
+	if server != null:
+		server.stop()
+
+
+func server_status() -> String:
+	return server.status() if server != null else "not connected"
+
+
 func poll() -> void:
-	dispatcher.poll()
+	if server != null:
+		server.poll()
+	else:
+		dispatcher.poll()
 
 
 func dispatch(raw_json: String, on_done: Callable = Callable()):

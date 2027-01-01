@@ -31,6 +31,7 @@ const PlayoutJudge = preload("res://core/playout_judge.gd")
 const SideGames = preload("res://ui/side_games.gd")
 const Survival = preload("res://core/survival.gd")
 const SurvivalScreen = preload("res://ui/survival.gd")
+const Coach = preload("res://coach/coach.gd")
 
 const WINNERS := {"1-0": "White wins", "0-1": "Black wins", "1/2-1/2": "Draw"}
 const MIN_BOARD_SIZE := 320
@@ -86,6 +87,9 @@ var _playout_moves := 0
 var _playout_flagged := ""
 var _playout_generation := 0
 var analysis_queue
+var coach
+var coach_user_dir: String = Coach.DEFAULT_USER_DIR
+var coach_port: int = Coach.Server.DEFAULT_PORT
 var review_analysis_path := ""
 var resign_key := ResignKey.new(Time.get_ticks_msec)
 # Focus keeps the board, clocks and game actions visible.
@@ -256,6 +260,11 @@ func _ready() -> void:
 		analysis_queue = AnalysisQueue.new(null, history.queue_file())
 	analysis_queue.maximum = preferences.get_value("analysis_threads") == "Max"
 	add_child(analysis_queue)
+	if coach == null:
+		coach = Coach.new({"user_dir": coach_user_dir})
+	coach.name = "Coach"
+	add_child(coach)
+	coach.start_server(coach_port)
 	review.analysis_queue = analysis_queue
 	review.own_game_probe = tablebase
 	review.own_game_course = course
@@ -423,6 +432,18 @@ func _offer_draw() -> void:
 	draw_button.disabled = true
 
 
+func _pause_analysis() -> void:
+	analysis_queue.pause()
+	if coach != null:
+		coach.set_game_running(true)
+
+
+func _resume_analysis() -> void:
+	analysis_queue.resume()
+	if coach != null:
+		coach.set_game_running(false)
+
+
 func _start(new_settings: Dictionary) -> void:
 	if _starting or not uci.error.is_empty():
 		return
@@ -438,7 +459,7 @@ func _start(new_settings: Dictionary) -> void:
 	if not analysis_queue.current().is_empty():
 		searching.status("Pausing analysis…")
 		await get_tree().process_frame
-	analysis_queue.pause()
+	_pause_analysis()
 	setup.hide()
 	setup.get_node("OpeningPicker").hide()
 	setup.get_node("RepertoireScreen/RepertoireImport").hide()
@@ -450,7 +471,7 @@ func _start(new_settings: Dictionary) -> void:
 	if not uci.error.is_empty():
 		_starting = false
 		searching.hide()
-		analysis_queue.resume()
+		_resume_analysis()
 		if _playout_active:
 			_playout_start_failed(uci.error)
 		return
@@ -466,7 +487,7 @@ func _start(new_settings: Dictionary) -> void:
 	if not uci.error.is_empty():
 		_starting = false
 		searching.hide()
-		analysis_queue.resume()
+		_resume_analysis()
 		if _playout_active:
 			_playout_start_failed(uci.error)
 		return
@@ -501,12 +522,12 @@ func _start(new_settings: Dictionary) -> void:
 	_starting = false
 	searching.hide()
 	if not uci.error.is_empty():
-		analysis_queue.resume()
+		_resume_analysis()
 		if _playout_active:
 			_playout_start_failed(uci.error)
 		return
 	if not error.is_empty():
-		analysis_queue.resume()
+		_resume_analysis()
 		if _playout_active:
 			_playout_start_failed(error)
 			return
@@ -590,7 +611,7 @@ func _start(new_settings: Dictionary) -> void:
 
 func _show_setup() -> void:
 	$Home.hide()
-	analysis_queue.resume()
+	_resume_analysis()
 	_reset_match()
 	draw_button.disabled = true
 	_draw_offered = false
@@ -645,7 +666,7 @@ func _stop_run_game() -> void:
 		_stockfish.stop_search()
 	board_view.cancel_premoves()
 	board_view.mouse_filter = MOUSE_FILTER_IGNORE
-	analysis_queue.resume()
+	_resume_analysis()
 
 
 func _show_run_tally() -> void:
@@ -902,7 +923,7 @@ func _cancel_playout() -> void:
 		maia.clock = null
 		board_view.cancel_premoves()
 		board_view.mouse_filter = MOUSE_FILTER_IGNORE
-		analysis_queue.resume()
+		_resume_analysis()
 	_playout_generation += 1
 	_playout_active = false
 	if clock != null:
@@ -950,7 +971,7 @@ func _finish_playout(title: String, message: String, failed_move := "") -> void:
 	clock.stop()
 	board_view.cancel_premoves()
 	board_view.mouse_filter = MOUSE_FILTER_IGNORE
-	analysis_queue.resume()
+	_resume_analysis()
 	var position: Dictionary = _playout_unit.playouts[_playout_index]
 	if title in ["Converted", "Held"] and not course.record_playout_pass(_playout_unit, position):
 		title = "Play-out failed"
@@ -1283,7 +1304,7 @@ func _show_result() -> void:
 	if _run_active:
 		_finish_run_game()
 		return
-	analysis_queue.resume()
+	_resume_analysis()
 	draw_button.disabled = true
 	draw_button.hide()
 	_draw_offered = false
