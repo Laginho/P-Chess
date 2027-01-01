@@ -1,6 +1,6 @@
 # Coach: start here
 
-State on 2026-12-31: planning is finished and nothing is built. Bruno said not to start COACH-001 yet: wait for his go. Bruno approved the spec, the 28 tickets and the screens. This branch has everything in `main` up to PR #46 and PR #45 (6f40a95).
+State on 2026-12-31: Waves 0, 1, and 2 are merged on `coach` (`COACH-001` through `COACH-008`, including design `COACH-003`). Next up: `COACH-009` through the `COACH-015` pause (do not start Phase 2 before Bruno tries one real lesson). Bruno approved the spec, the 28 tickets and the screens. This branch has everything in `main` up to PR #46 and PR #45 (6f40a95).
 
 ## Where to work
 
@@ -16,6 +16,7 @@ State on 2026-12-31: planning is finished and nothing is built. Bruno said not t
 2. The sections of `spec.md` it cites.
 3. `open-questions.md`: Bruno's answers and the defaults that fill the spec's gaps. Where it differs from the spec, it wins.
 4. For screens, `docs/design/coach/README.md` and its PNGs.
+5. `docs/agents/gemini-workflow.md` if continuing with the Neon + Helium + Opus 5.6 workflow.
 
 ## Order
 
