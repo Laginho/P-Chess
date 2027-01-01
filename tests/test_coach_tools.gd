@@ -773,7 +773,7 @@ func test_coach_node_defaults_and_injected_fakes():
 	var listed := _parse(_send_sync(coach.dispatcher, '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'))
 	assert_true(listed.result.tools is Array, "tools/list must return an array")
 	for tool in listed.result.tools:
-		assert_true(tool is Dictionary and tool.get("name", "") is String and str(tool.get("name", "")) != "", "each listed tool must be a Dictionary with a non-empty name")
+		assert_true(tool is Dictionary and tool.get("name") is String and str(tool.get("name")).strip_edges() != "", "every listed tool must have a non-empty name")
 	coach.free()
 
 	var fake_clock := FakeClock.new()
