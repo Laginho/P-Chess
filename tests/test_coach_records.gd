@@ -531,9 +531,9 @@ func test_failed_and_interrupted_write_keeps_previous_file_intact():
 	var before_bytes := _read_bytes(tasks_path)
 	assert_true(before_bytes.size() > 0)
 
-	# Simulate a failed write during tasks.json persistence.
-	records.set_writer(func(path: String, _content: String) -> Error:
-		if path.ends_with("tasks.json"):
+	# Simulate a failed write to .tmp during tasks.json persistence.
+	records.set_writer(func(tmp_path: String, _bytes: PackedByteArray) -> Error:
+		if tmp_path.ends_with("tasks.json.tmp"):
 			return ERR_FILE_CANT_WRITE
 		return OK
 	)
@@ -548,35 +548,53 @@ func test_failed_and_interrupted_write_keeps_previous_file_intact():
 	assert_eq(_read_bytes(tasks_path), before_bytes, "previous tasks.json must stay byte-for-byte intact after failed write")
 	assert_eq(records.get_tasks().size(), 1, "in-memory store must not keep an entry whose write failed")
 
-	# Simulate an interrupted partial write to .tmp leaving previous tasks.json untouched.
+	# Simulate a silent short write returning OK — read-back verification must catch it before rename.
 	var tmp_path := tasks_path + ".tmp"
-	records.set_writer(func(path: String, content: String) -> Error:
-		if path.ends_with("tasks.json"):
-			var f := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-			if f != null:
-				f.store_string(content.substr(0, 10))
-				f.close()
-			return ERR_FILE_CORRUPT
+	records.set_writer(func(p: String, bytes: PackedByteArray) -> Error:
+		var f := FileAccess.open(p, FileAccess.WRITE)
+		if f != null:
+			if p.ends_with("tasks.json.tmp"):
+				f.store_buffer(bytes.slice(0, 10))
+			else:
+				f.store_buffer(bytes)
+			f.flush()
+			f.close()
 		return OK
 	)
-	var interrupt_resp := _tool_call(coach, "save_record", {
+	var short_resp := _tool_call(coach, "save_record", {
 		"items": [
-			{"kind": "task", "id": "t3", "what": "Interrupted task", "when": "tomorrow", "minutes": 10, "done": false, "verified_by": ""},
+			{"kind": "task", "id": "t3", "what": "Short write task", "when": "tomorrow", "minutes": 10, "done": false, "verified_by": ""},
 		]
 	}, 3)
-	assert_eq(interrupt_resp.result.isError, true)
-	assert_eq(_read_bytes(tasks_path), before_bytes, "previous tasks.json must stay byte-for-byte intact after interrupted write")
+	assert_eq(short_resp.result.isError, true, "short write returning OK must be caught by read-back verification")
+	assert_true(str(_tool_payload(short_resp).refused[0].reason).to_lower().contains("verif"), "refusal should mention verification failure")
+	assert_eq(_read_bytes(tasks_path), before_bytes, "previous tasks.json must stay byte-for-byte intact after short write")
+	assert_true(not FileAccess.file_exists(tmp_path), "bad .tmp should be cleaned up when target still exists")
 	assert_eq(records.get_tasks().size(), 1)
-	if FileAccess.file_exists(tmp_path):
-		DirAccess.remove_absolute(tmp_path)
 
-	# Clear writer hook and verify saving works again normally.
+	# Simulate a failed rename when target already exists -> keeps target and cleans up .tmp.
 	records.set_writer(Callable())
+	records.set_renamer(func(p: String, _target: String) -> Error:
+		if p.ends_with("tasks.json.tmp"):
+			return ERR_FILE_ALREADY_IN_USE
+		return OK
+	)
+	var rename_fail := _tool_call(coach, "save_record", {
+		"items": [
+			{"kind": "task", "id": "t3b", "what": "Rename fail", "when": "tomorrow", "minutes": 10, "done": false, "verified_by": ""},
+		]
+	}, 4)
+	assert_eq(rename_fail.result.isError, true)
+	assert_eq(_read_bytes(tasks_path), before_bytes, "previous tasks.json must stay byte-for-byte intact after failed rename")
+	assert_true(not FileAccess.file_exists(tmp_path), "bad .tmp should be cleaned up when target still exists")
+
+	# Clear hooks and verify saving works again normally.
+	records.set_renamer(Callable())
 	var recover_resp := _tool_call(coach, "save_record", {
 		"items": [
 			{"kind": "task", "id": "t4", "what": "Recovered task", "when": "tomorrow", "minutes": 25, "done": false, "verified_by": ""},
 		]
-	}, 4)
+	}, 5)
 	assert_eq(recover_resp.result.isError, false)
 	assert_eq(records.get_tasks().size(), 2)
 	coach.free()
@@ -637,3 +655,179 @@ func test_isolation_never_writes_outside_coach_folder():
 
 	coach.free()
 	_remove_tree(root)
+
+
+func test_tmp_recovery_and_failed_rename_when_target_missing():
+	var dir := _make_temp_dir("tmp_recovery")
+	var valid_tmp := JSON.stringify({
+		"version": 1,
+		"entries": [
+			{"id": "p_tmp", "key": "rating_rapid", "value": 1350, "date": "2029-07-01", "created_at": "2029-07-01T00:00:00Z", "created_unix": 1877558400}
+		]
+	})
+	var corrupt_tmp := "{broken tmp json"
+	var profile_tmp := dir.path_join("profile.json.tmp")
+	var decisions_tmp := dir.path_join("decisions.json.tmp")
+	_write_bytes(profile_tmp, valid_tmp)
+	_write_bytes(decisions_tmp, corrupt_tmp)
+
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	assert_eq(coach.records.get_profile().size(), 1, "valid lone .tmp must be recovered on load")
+	assert_eq(coach.records.get_profile()[0].id, "p_tmp")
+	assert_true(FileAccess.file_exists(dir.path_join("profile.json")), "recovered .tmp must become profile.json")
+
+	assert_true(coach.records.is_damaged("decisions"), "corrupt lone .tmp must be reported as damaged")
+	assert_eq(_read_bytes(decisions_tmp), corrupt_tmp.to_utf8_buffer(), "corrupt lone .tmp must stay byte-for-byte untouched")
+
+	# Simulate Windows rename failing after target was removed -> MUST keep .tmp on disk!
+	var tasks_path := dir.path_join("tasks.json")
+	var tasks_tmp := tasks_path + ".tmp"
+	coach.records.set_renamer(func(_tmp: String, target: String) -> Error:
+		if target.ends_with("tasks.json"):
+			if FileAccess.file_exists(target):
+				DirAccess.remove_absolute(target)
+			return ERR_FILE_CANT_OPEN
+		return OK
+	)
+	var fail_resp := _tool_call(coach, "save_record", {
+		"items": [
+			{"kind": "task", "id": "t_sole", "what": "Survive rename crash", "when": "today", "minutes": 15, "done": false, "verified_by": ""},
+		]
+	}, 1)
+	assert_eq(fail_resp.result.isError, true)
+	assert_true(not FileAccess.file_exists(tasks_path))
+	assert_true(FileAccess.file_exists(tasks_tmp), "must NEVER delete .tmp when target does not exist")
+	coach.free()
+
+	# Restart recovers the sole .tmp cleanly!
+	var restarted = _new_coach(dir, clock)
+	assert_eq(restarted.records.get_tasks().size(), 1, "restart must recover sole valid tasks.json.tmp")
+	assert_eq(restarted.records.get_tasks()[0].id, "t_sole")
+	restarted.free()
+	_remove_tree(dir)
+
+
+func test_batch_over_20_items_refused_naming_items():
+	var dir := _make_temp_dir("batch_limit")
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	var items := []
+	for i in range(21):
+		items.append({"kind": "profile", "key": "k%d" % i, "value": i})
+	var resp := _tool_call(coach, "save_record", {"items": items}, 1)
+	assert_eq(resp.result.isError, true)
+	var payload := _tool_payload(resp)
+	assert_eq(payload.get("argument", ""), "items", "oversized batch refusal must name 'items'")
+	assert_eq(coach.records.get_profile().size(), 0, "no items should be saved when batch exceeds 20")
+	coach.free()
+	_remove_tree(dir)
+
+
+func test_unknown_fields_and_wrong_optional_types_refused_per_item():
+	var dir := _make_temp_dir("strict_fields")
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	assert_eq(coach.records.record_answer({
+		"id": "a1",
+		"line": ["e2e4"],
+		"sentence": "Center control",
+		"time": 1000,
+	}).get("ok", false), false, "answer must reject 'time' alias instead of silently mapping it")
+	assert_eq(coach.records.record_answer({
+		"id": "a1",
+		"line": ["e2e4"],
+		"sentence": "Center control",
+		"time_ms": 1000,
+	}).get("ok", false), true)
+
+	var resp := _tool_call(coach, "save_record", {
+		"items": [
+			{"kind": "decision", "id": "d_good", "choice": "scan checks", "reasons": ["missed checkmate"]},
+			{"kind": "decision", "id": "d_typo", "choice": "bad typo", "reason": ["wrong key name"]},
+			{"kind": "judgement", "id": "j_bad_type", "answer_id": "a1", "verdict": "right", "explanation_right": "yes"},
+			{"kind": "judgement", "id": "j_good", "answer_id": "a1", "verdict": "right", "explanation_right": true},
+		]
+	}, 1)
+	assert_eq(resp.result.isError, false)
+	var payload := _tool_payload(resp)
+	assert_eq(_saved_indices(payload.saved), [0, 3])
+	var refused := _refused_by_index(payload.refused)
+	assert_eq(refused.size(), 2)
+	assert_true(refused.has(1) and str(refused[1].reason).contains("reason"))
+	assert_true(refused.has(2) and str(refused[2].reason).contains("explanation_right"))
+	coach.free()
+	_remove_tree(dir)
+
+
+func test_invalid_utf8_reported_as_damaged_and_kept_untouched():
+	var dir := _make_temp_dir("bad_utf8")
+	var bad_bytes := PackedByteArray([0x7b, 0x22, 0xff, 0xfe, 0x22, 0x7d])
+	var profile_path := dir.path_join("profile.json")
+	var f := FileAccess.open(profile_path, FileAccess.WRITE)
+	assert_true(f != null)
+	f.store_buffer(bad_bytes)
+	f.flush()
+	f.close()
+
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	assert_true(coach.records.is_damaged("profile"), "invalid UTF-8 must mark profile as damaged")
+	var resp := _tool_call(coach, "save_record", {
+		"items": [{"kind": "profile", "key": "site", "value": "lichess"}]
+	}, 1)
+	assert_eq(resp.result.isError, true)
+	assert_eq(_read_bytes(profile_path), bad_bytes, "invalid UTF-8 file must stay byte-for-byte untouched")
+	coach.free()
+	_remove_tree(dir)
+
+
+func test_partial_delete_all_does_not_resurrect_deleted_stores():
+	var dir := _make_temp_dir("partial_delete")
+	var clock := FakeClock.new()
+	var coach = _new_coach(dir, clock)
+	_tool_call(coach, "save_record", {
+		"items": [
+			{"kind": "profile", "id": "p1", "key": "goal", "value": "1500"},
+			{"kind": "task", "id": "t1", "what": "Play rapid", "when": "today", "minutes": 20, "done": false, "verified_by": ""},
+		]
+	}, 1)
+	var tasks_path := dir.path_join("tasks.json")
+	var lock_handle := FileAccess.open(tasks_path, FileAccess.READ)
+	assert_true(lock_handle != null)
+
+	var del: Dictionary = coach.records.delete_all()
+	lock_handle.close()
+	# Profile must always be cleared in memory immediately even when tasks.json could not be deleted.
+	assert_eq(del.get("ok", false), false, "open handle on tasks.json should make delete_all partially fail")
+	assert_eq(coach.records.get_profile().size(), 0, "deleted profile store must not stay in memory after partial delete_all")
+	assert_eq(coach.records.get_tasks().size(), 1, "undeleted tasks store must remain in memory")
+	_tool_call(coach, "save_record", {
+		"items": [{"kind": "profile", "id": "p2", "key": "goal", "value": "1600"}]
+	}, 2)
+	assert_eq(coach.records.get_profile().size(), 1, "saving after partial delete_all must not resurrect deleted p1")
+	assert_eq(coach.records.get_profile()[0].id, "p2")
+	coach.free()
+	_remove_tree(dir)
+
+
+func test_two_instances_do_not_clobber_each_other():
+	var dir := _make_temp_dir("two_instances")
+	var clock := FakeClock.new()
+	var c1 = _new_coach(dir, clock)
+	var c2 = _new_coach(dir, clock)
+	_tool_call(c1, "save_record", {
+		"items": [{"kind": "decision", "id": "d1", "choice": "first"}]
+	}, 1)
+	_tool_call(c2, "save_record", {
+		"items": [{"kind": "decision", "id": "d2", "choice": "second"}]
+	}, 2)
+	c1.free()
+	c2.free()
+
+	var c3 = _new_coach(dir, clock)
+	assert_eq(c3.records.get_decisions().size(), 2, "second instance must refresh from disk before writing")
+	assert_eq(c3.records.get_decisions()[0].id, "d1")
+	assert_eq(c3.records.get_decisions()[1].id, "d2")
+	c3.free()
+	_remove_tree(dir)

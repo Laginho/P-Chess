@@ -50,7 +50,8 @@ func _init(deps: Dictionary = {}) -> void:
 	else:
 		clock = SystemClock.new()
 	var record_writer: Callable = deps["record_writer"] if deps.has("record_writer") and deps["record_writer"] is Callable else Callable()
-	records = Records.new(user_dir, clock, record_writer)
+	var record_renamer: Callable = deps["record_renamer"] if deps.has("record_renamer") and deps["record_renamer"] is Callable else Callable()
+	records = Records.new(user_dir, clock, record_writer, record_renamer)
 
 	dispatcher = Dispatcher.new(clock)
 	if deps.has("raised_wait_limit"):
@@ -91,7 +92,7 @@ func dispatch(raw_json: String, on_done: Callable = Callable()):
 func _register_tools() -> void:
 	dispatcher.register_tool({
 		"name": "save_record",
-		"description": "Save one or more student record items (profile, decision, judgement, or task). Valid items are saved even if other items in the batch are refused.",
+		"description": "Save 1 to 20 student record items in one call. Valid items save even when other items in the batch are refused with their index and reason. Unknown fields and wrong optional field types are refused. Kinds and fields: profile (required: key, value; optional: id, replaces, source, note); decision (required: choice; optional: id, replaces, reasons [string array], certainty [string|number], what_would_change, review_date, cause_type, notes); judgement (required: answer_id referencing an existing answer, plus non-empty verdict or assessment; optional: id, replaces, notes, explanation_right [bool]); task (required: what, when, minutes [>0], done [bool], verified_by [non-empty when done=true]; optional: id, replaces, why, note).",
 		"inputSchema": {
 			"type": "object",
 			"required": ["items"],
@@ -100,8 +101,12 @@ func _register_tools() -> void:
 				"items": {
 					"type": "array",
 					"minItems": 1,
+					"maxItems": 20,
 				},
 			},
+		},
+		"list_limits": {
+			"damaged_files": -1,
 		},
 		"handler": func(args, ctx):
 			var res: Dictionary = records.save_batch(args["items"])
