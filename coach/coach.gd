@@ -4,6 +4,7 @@ extends Node
 # This is the single place where real coach tools are registered.
 
 const Dispatcher = preload("res://coach/dispatcher.gd")
+const LineChecker = preload("res://coach/line_checker.gd")
 const Records = preload("res://coach/records.gd")
 const Server = preload("res://coach/server.gd")
 const UCI = preload("res://engine/uci.gd")
@@ -35,6 +36,7 @@ var records
 var dispatcher
 var server = null
 var game_running: bool = false
+var line_checker
 
 var _owns_engine: bool = false
 
@@ -57,6 +59,11 @@ func _init(deps: Dictionary = {}) -> void:
 	records = Records.new(user_dir, clock, record_writer, record_renamer)
 
 	dispatcher = Dispatcher.new(clock)
+	var self_ref: WeakRef = weakref(self)
+	line_checker = LineChecker.new(engine, func() -> bool:
+		var live = self_ref.get_ref()
+		return bool(live.game_running) if live != null else false
+	)
 	if deps.has("raised_wait_limit"):
 		dispatcher.raised_wait_limit = bool(deps["raised_wait_limit"])
 	if deps.has("default_wait_ms"):
@@ -84,6 +91,8 @@ func _notification(what: int) -> void:
 		if server != null:
 			server.stop()
 			server = null
+		if line_checker != null:
+			line_checker.cancel()
 		if dispatcher != null:
 			dispatcher.cancel_all()
 		if _owns_engine and is_instance_valid(engine) and engine is Node and engine.get_parent() == null:
@@ -110,6 +119,8 @@ func server_status() -> String:
 
 
 func poll() -> void:
+	if line_checker != null:
+		line_checker.poll()
 	if server != null:
 		server.poll()
 	else:
@@ -156,3 +167,5 @@ func _register_tools() -> void:
 				"next_step": res["next_step"],
 			}),
 	})
+	if line_checker != null:
+		dispatcher.register_tool(line_checker.tool_spec())

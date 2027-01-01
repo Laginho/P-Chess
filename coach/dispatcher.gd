@@ -178,6 +178,9 @@ class BatchRunner extends RefCounted:
 			return
 		_waiting = false
 		if not ok:
+			if err_details.get("_coach_abandon", false) == true:
+				pump()
+				return
 			_cleanup()
 			ctx.refuse(err_reason, err_details)
 			return
@@ -299,8 +302,19 @@ class ToolContext extends RefCounted:
 			if handle != null:
 				handle._complete(text)
 
-	# Async workers must always invoke either finish_cb or ctx.refuse(...), even when
-	# ctx.is_done() is true (after timeout or cancel), so _in_flight entries are released.
+	func abandon_in_flight() -> void:
+		var dispatcher = _dispatcher_ref.get_ref() if _dispatcher_ref != null else null
+		if _in_flight_key != "" and not _in_flight_settled[0]:
+			_in_flight_settled[0] = true
+			var key := _in_flight_key
+			_in_flight_key = ""
+			if dispatcher != null:
+				dispatcher._abandon_in_flight(tool_name, key)
+
+
+	# Async workers must always invoke either finish_cb, ctx.abandon_in_flight(), or
+	# ctx.refuse(...), even when ctx.is_done() is true (after timeout or cancel), so
+	# _in_flight entries are released.
 	func run_items(items: Array, key_fn: Callable, worker_fn: Callable, options: Dictionary = {}) -> void:
 		var dispatcher = _dispatcher_ref.get_ref() if _dispatcher_ref != null else null
 		if is_done() or dispatcher == null:
@@ -767,6 +781,16 @@ func _fail_in_flight(tool_name: String, key: String, reason: String, details: Di
 	for waiter in waiters:
 		if waiter is Callable and waiter.is_valid():
 			waiter.call(null, false, reason, details)
+
+
+func _abandon_in_flight(tool_name: String, key: String) -> void:
+	if not _has_in_flight(tool_name, key):
+		return
+	var waiters: Array = _in_flight[tool_name][key]
+	_in_flight[tool_name].erase(key)
+	for waiter in waiters:
+		if waiter is Callable and waiter.is_valid():
+			waiter.call(null, false, "", {"_coach_abandon": true})
 
 
 static func _skip_ws(text: String, pos: int) -> int:
